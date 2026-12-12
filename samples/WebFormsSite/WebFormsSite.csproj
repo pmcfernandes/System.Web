@@ -16,10 +16,13 @@
   <ItemGroup>
     <Compile Remove="**\*.aspx.cs" />
     <Compile Remove="**\*.master.cs" />
+    <Compile Remove="**\*.ascx.cs" />
     <Content Include="**\*.aspx" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="**\*.master" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.ascx" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="**\*.aspx.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="**\*.master.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.ascx.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="web.config" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

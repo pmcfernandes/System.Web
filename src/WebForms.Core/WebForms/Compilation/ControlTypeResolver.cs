@@ -11,6 +11,13 @@ internal sealed class ResolvedControlType
     public Type RuntimeType { get; set; }
     public bool IsHtmlControl { get; set; }
     public bool IsNonControl { get; set; }
+    public bool RequiresInitialization { get; set; }
+}
+
+internal sealed class UserControlRegistration
+{
+    public string GeneratedTypeName { get; set; }
+    public string Inherits { get; set; }
 }
 
 internal enum AttributeKind { Property, HtmlAttribute, Invalid }
@@ -71,13 +78,33 @@ internal static class ControlTypeResolver
         "alt", "href", "target", "src", "type", "name", "rel", "content", "http-equiv",
     };
 
-    public static ResolvedControlType Resolve(ElementNode element, IReadOnlyList<RegisterDirective> registers)
+    public static ResolvedControlType Resolve(ElementNode element, IReadOnlyList<RegisterDirective> registers,
+        IReadOnlyDictionary<string, UserControlRegistration> userControls = null)
     {
         if (!element.RunAtServer)
             return new ResolvedControlType { IsHtmlControl = true };
 
         var name = element.Name;
         var prefix = element.Prefix;
+
+        // 0. User controls registered with Src="~/..." (compiled .ascx).
+        if (userControls != null)
+        {
+            var key = (prefix + ":" + name).ToLowerInvariant();
+            if (userControls.TryGetValue(key, out var registration))
+            {
+                return new ResolvedControlType
+                {
+                    ClrTypeExpression = registration.Inherits != null
+                        ? "global::" + registration.Inherits
+                        : "global::System.Web.UI.UserControl",
+                    CtorExpression =
+                        $"new global::WebForms.GeneratedPages.{registration.GeneratedTypeName}()",
+                    RuntimeType = registration.Inherits != null ? FindTypeByName(registration.Inherits) : null,
+                    RequiresInitialization = true,
+                };
+            }
+        }
 
         // 1. asp: tags in the core framework.
         if (string.IsNullOrEmpty(prefix) || string.Equals(prefix, "asp", StringComparison.OrdinalIgnoreCase))

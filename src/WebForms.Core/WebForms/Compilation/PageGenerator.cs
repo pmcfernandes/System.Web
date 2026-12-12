@@ -10,9 +10,11 @@ internal sealed class GenerationOptions
 {
     public string VirtualPath { get; set; }
     public bool IsMaster { get; set; }
+    public bool IsUserControl { get; set; }
     public string Inherits { get; set; }
     public bool IncludePartialDesigner { get; set; }
     public string GeneratedTypeName { get; set; }
+    public Dictionary<string, UserControlRegistration> UserControls { get; set; }
 }
 
 /// <summary>
@@ -54,7 +56,9 @@ internal sealed class PageGenerator
             ? "global::" + inherits
             : _options.IsMaster
                 ? "global::System.Web.UI.MasterPage"
-                : "global::System.Web.UI.Page";
+                : _options.IsUserControl
+                    ? "global::System.Web.UI.UserControl"
+                    : "global::System.Web.UI.Page";
 
         // ---- Construct -------------------------------------------------
         var construct = new StringBuilder();
@@ -153,19 +157,24 @@ internal sealed class PageGenerator
 
     private void EmitDirectiveProperties(StringBuilder sb)
     {
-        var page = _document.FindDirective("Page") ?? _document.FindDirective("Master");
+        var page = _document.FindDirective("Page") ?? _document.FindDirective("Master")
+                   ?? _document.FindDirective("Control");
 
         if (page == null) return;
 
-        if (!_options.IsMaster && page["Title"] != null)
+        var isPage = !_options.IsMaster && !_options.IsUserControl;
+
+        if (isPage && page["Title"] != null)
             sb.AppendLine($"        this.Title = {Quote(page["Title"])};");
-        if (page["MasterPageFile"] != null)
+        if (!_options.IsUserControl && page["MasterPageFile"] != null)
             sb.AppendLine($"        this.MasterPageFile = {Quote(page["MasterPageFile"])};");
         if (page["AutoEventWireup"] != null)
             sb.AppendLine($"        this.AutoEventWireup = {(!string.Equals(page["AutoEventWireup"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
         if (page["EnableViewState"] != null)
             sb.AppendLine($"        this.EnableViewState = {(!string.Equals(page["EnableViewState"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
-        if (!_options.IsMaster && page["ErrorPage"] != null)
+        if (page["EnableEventValidation"] != null)
+            sb.AppendLine($"        this.EnableEventValidation = {(!string.Equals(page["EnableEventValidation"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
+        if (isPage && page["ErrorPage"] != null)
             sb.AppendLine($"        this.ErrorPage = {Quote(page["ErrorPage"])};");
 
         foreach (var (key, value) in page.Attributes)
@@ -220,7 +229,7 @@ internal sealed class PageGenerator
     private void EmitControlCreation(ElementNode element, string containerExpr,
         StringBuilder sb, bool declareFields, ref int slot, ResolvedControlType parentResolved)
     {
-        var resolved = ControlTypeResolver.Resolve(element, _document.Registers);
+        var resolved = ControlTypeResolver.Resolve(element, _document.Registers, _options.UserControls);
 
         // Non-control items (e.g. <asp:ListItem>) belong to a collection property.
         if (resolved.IsNonControl)
@@ -228,7 +237,7 @@ internal sealed class PageGenerator
             var collection = ControlTypeResolver.GetDefaultCollectionProperty(parentResolved);
             if (collection == null)
                 throw new HttpException(
-                    $"'{element.Name}' não pode ser aninhado directamente neste controlo (página '{_options.VirtualPath}').");
+                    $"'{element.Name}' cannot be nested directly inside this control (page '{_options.VirtualPath}').");
             EmitCollectionItem(element, containerExpr, collection, sb);
             return;
         }
@@ -236,6 +245,8 @@ internal sealed class PageGenerator
         var variable = $"__c{++_varCounter}";
 
         sb.AppendLine($"        var {variable} = {resolved.CtorExpression};");
+        if (resolved.RequiresInitialization)
+            sb.AppendLine($"        {variable}.InitializeControl();");
 
         // ID and designer field.
         var idAttribute = element.FindAttribute("id");
@@ -330,13 +341,13 @@ internal sealed class PageGenerator
         }
 
         throw new HttpException(
-            $"A directiva de propriedade '<{element.Name}>' não é suportada em '{parentType.ClrTypeExpression}' (página '{_options.VirtualPath}').");
+            $"Property element '<{element.Name}>' is not supported on '{parentType.ClrTypeExpression}' (page '{_options.VirtualPath}').");
     }
 
     private void EmitCollectionItem(ElementNode element, string parentVariable,
         string collectionProperty, StringBuilder sb)
     {
-        var resolved = ControlTypeResolver.Resolve(element, _document.Registers);
+        var resolved = ControlTypeResolver.Resolve(element, _document.Registers, _options.UserControls);
         var variable = $"__c{++_varCounter}";
 
         sb.AppendLine($"        var {variable} = {resolved.CtorExpression};");
@@ -526,7 +537,7 @@ internal sealed class PageGenerator
                     break;
                 default:
                     throw new HttpException(
-                        $"O atributo '{name}' não é válido no controlo '{resolved.ClrTypeExpression}' (página '{_options.VirtualPath}').");
+                        $"Attribute '{name}' is not valid on control '{resolved.ClrTypeExpression}' (page '{_options.VirtualPath}').");
             }
         }
     }
@@ -548,7 +559,7 @@ internal sealed class PageGenerator
         else
         {
             throw new HttpException(
-                $"O atributo '{name}' não suporta expressões de ligação de dados (página '{_options.VirtualPath}').");
+                $"Attribute '{name}' does not support data-binding expressions (page '{_options.VirtualPath}').");
         }
     }
 

@@ -41,7 +41,7 @@ namespace WebFormsSite
 |---|---|
 | `src/WebForms.Core` | The framework (`System.Web.*` namespaces, compiler, hosting) |
 | `samples/WebFormsSite` | Sample site (master page, data binding, validation) |
-| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (22 tests) |
+| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (29 tests) |
 | `tests/smoke-test.ps1` | HTTP smoke test against the running sample site |
 
 ## Running
@@ -54,7 +54,7 @@ dotnet run --project samples/WebFormsSite
 Tests:
 
 ```bash
-dotnet test tests/WebForms.Core.Tests          # 22 unit + end-to-end tests
+dotnet test tests/WebForms.Core.Tests          # 29 unit + end-to-end tests
 pwsh tests/smoke-test.ps1                      # HTTP smoke test (site must be running)
 ```
 
@@ -95,6 +95,7 @@ app.Run();
     <compilation debug="true" />
     <customErrors mode="RemoteOnly" defaultRedirect="~/Error.aspx" />
     <pages enableViewState="true" />
+    <machineKey validationKey="my-secret-key-change-me" />
   </system.web>
 </configuration>
 ```
@@ -164,13 +165,70 @@ Construct (builds the control tree)
 
 `<asp:Content ContentPlaceHolderID="MainContent" runat="server">` fills the
 placeholder; codebehind accesses the master with `((SiteMaster)Master)`.
+Master pages can themselves have a `MasterPageFile` (nested master chains).
+
+### User controls (`.ascx`)
+
+```aspx
+<%@ Register TagPrefix="uc" TagName="Box" Src="~/Controls/Box.ascx" %>
+<uc:Box ID="MyBox" runat="server" Greeting="hello" />
+```
+
+`Box.ascx` is a markup file with codebehind (`Inherits="MyBox"`, base class
+`UserControl`), compiled with the page: custom properties, events and its own
+`Page_Load` work exactly like ASP.NET user controls.
+
+### Global.asax
+
+```csharp
+public partial class Global : HttpApplication
+{
+    protected void Application_Start(object sender, EventArgs e) { }
+    protected void Application_BeginRequest(object sender, EventArgs e) { }
+    protected void Application_EndRequest(object sender, EventArgs e) { }
+    protected void Application_Error(object sender, EventArgs e) { }
+    protected void Session_Start(object sender, EventArgs e) { }
+    protected void Application_End(object sender, EventArgs e) { }
+}
+```
+
+### GridView paging and sorting
+
+```aspx
+<asp:GridView ID="Grid1" runat="server" AllowPaging="true" PageSize="10"
+    AllowSorting="true" OnPageIndexChanging="Grid1_PageIndexChanging">
+  <Columns>
+    <asp:BoundField HeaderText="Name" DataField="Name" SortExpression="Name" />
+  </Columns>
+</asp:GridView>
+```
+
+- Pager links and sortable column headers are rendered automatically
+  (`PageIndexChanging`/`PageIndexChanged`, `Sorting`/`Sorted` events).
+- Sorting works in memory over the bound data; the rows are kept in view state.
+
+### Validation groups
+
+`ValidationGroup` on validators, `ValidationSummary` and buttons/links
+(`IButtonControl`): clicking a button validates only its group, on the server
+and in the client-side `Page_ClientValidate(group)`.
 
 ### View state and post-back
 
-- `__VIEWSTATE`, `__EVENTTARGET`, `__EVENTARGUMENT` and `__doPostBack` are
-  generated automatically by `<form runat="server">`.
+- `__VIEWSTATE`, `__EVENTTARGET`, `__EVENTARGUMENT`, `__EVENTVALIDATION` and
+  `__doPostBack` are generated automatically by `<form runat="server">`.
 - `IPostBackDataHandler` / `IPostBackEventHandler` follow ASP.NET semantics.
 - Non-serializable values are kept server-side (cache) and referenced by token.
+
+### Security
+
+- **View state MAC**: `__VIEWSTATE` and `__EVENTVALIDATION` are signed with
+  HMAC-SHA256. Tampered values are rejected with an `HttpException`. The key
+  comes from `<machineKey validationKey="..." />` in web.config or is generated
+  per application instance.
+- **Event validation**: `__EVENTVALIDATION` carries the signed list of valid
+  post-back targets; forged targets are rejected (disable per page with
+  `EnableEventValidation="false"`).
 
 ### Web.config
 
@@ -181,11 +239,11 @@ The file is automatically reloaded when changed.
 
 ## Known limitations
 
-- No `GridView` paging/sorting/editing, `FormView`, `DetailsView`, `Wizard`.
-- No `Global.asax` (`Application_Start`), `UserControl` (`.ascx`) or nested masters.
-- No `ValidationGroup` and no `AutoPostBack` on HTML controls.
-- `<% %>` blocks spanning server controls (e.g. an `if` with server controls
-  inside the branch) are not supported — use control `Visible` or templates.
+- No `GridView` editing (`EditItemTemplate`), `FormView`, `DetailsView`, `Wizard`.
+- No `UserControl` template properties (`<uc:Box><Template>...`) and no
+  `ValidationSummary` display modes beyond the basics.
+- `<% %>` blocks work across server controls, but the controls in the
+  non-executed branches stay in the control tree (use `Visible` for that).
 
 ## Architecture
 

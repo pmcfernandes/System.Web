@@ -26,6 +26,12 @@ public abstract partial class BaseValidator : WebControl
         set => ViewState["ControlToValidate"] = value;
     }
 
+    public string ValidationGroup
+    {
+        get => (string)ViewState["ValidationGroup"] ?? "";
+        set => ViewState["ValidationGroup"] = value;
+    }
+
     public string ErrorMessage
     {
         get => (string)ViewState["ErrorMessage"] ?? "";
@@ -75,7 +81,7 @@ public abstract partial class BaseValidator : WebControl
         var control = Page?.FindControl(ControlToValidate);
         if (control == null)
             throw new HttpException(
-                $"O validador '{ID}' não encontrou o controlo '{ControlToValidate}'.");
+                $"Validator '{ID}' could not find control '{ControlToValidate}'.");
         return control;
     }
 
@@ -141,7 +147,7 @@ public abstract partial class BaseValidator : WebControl
     protected virtual string BuildClientDescriptor()
     {
         return string.Create(CultureInfo.InvariantCulture,
-            $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'{ClientValidatorType}',message:{ToJsString(ErrorMessage)},display:'{Display}'}}");
+            $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'{ClientValidatorType}',message:{ToJsString(ErrorMessage)},display:'{Display}',group:{ToJsString(ValidationGroup ?? "")}}}");
     }
 
     protected virtual string ClientValidatorType => "required";
@@ -259,7 +265,7 @@ public class CompareValidator : BaseValidator
     protected override string ClientValidatorType => "compare";
 
     protected override string BuildClientDescriptor() =>
-        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'compare',message:{ToJsString(ErrorMessage)},display:'{Display}'," +
+        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'compare',message:{ToJsString(ErrorMessage)},display:'{Display}',group:{ToJsString(ValidationGroup ?? "")}," +
         $"op:'{Operator}',dataType:'{Type}',value:{ToJsString(ValueToCompare)},compareControl:'{(string.IsNullOrEmpty(ControlToCompare) ? "" : (FindControl(ControlToCompare)?.ClientID ?? ""))}'}}";
 }
 
@@ -300,7 +306,7 @@ public class RangeValidator : BaseValidator
     protected override string ClientValidatorType => "range";
 
     protected override string BuildClientDescriptor() =>
-        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'range',message:{ToJsString(ErrorMessage)},display:'{Display}'," +
+        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'range',message:{ToJsString(ErrorMessage)},display:'{Display}',group:{ToJsString(ValidationGroup ?? "")}," +
         $"dataType:'{Type}',min:{ToJsString(MinimumValue)},max:{ToJsString(MaximumValue)}}}";
 }
 
@@ -325,14 +331,14 @@ public class RegularExpressionValidator : BaseValidator
         catch (ArgumentException ex)
         {
             throw new HttpException(
-                $"Expressão regular inválida no validador '{ID}': {ValidationExpression}", ex);
+                $"Invalid regular expression in validator '{ID}': {ValidationExpression}", ex);
         }
     }
 
     protected override string ClientValidatorType => "regex";
 
     protected override string BuildClientDescriptor() =>
-        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'regex',message:{ToJsString(ErrorMessage)},display:'{Display}'," +
+        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'regex',message:{ToJsString(ErrorMessage)},display:'{Display}',group:{ToJsString(ValidationGroup ?? "")}," +
         $"pattern:{ToJsString(ValidationExpression)}}}";
 }
 
@@ -343,6 +349,12 @@ public class ValidationSummary : WebControl
     {
         get => (string)ViewState["HeaderText"] ?? "";
         set => ViewState["HeaderText"] = value;
+    }
+
+    public string ValidationGroup
+    {
+        get => (string)ViewState["ValidationGroup"] ?? "";
+        set => ViewState["ValidationGroup"] = value;
     }
 
     public bool ShowSummary
@@ -362,7 +374,7 @@ public class ValidationSummary : WebControl
         Page?.ClientScript.RegisterClientScriptBlock("WebFormsValidationLibrary",
             BaseValidator.ValidationScriptLibraryPublic);
         Page?.ClientScript.RegisterClientScriptBlock("WebFormsValidationSummary",
-            $"WebForms_AddSummary('{ClientID}', {BaseValidator.ToJsStringPublic(HeaderText)});");
+            $"WebForms_AddSummary('{ClientID}', {BaseValidator.ToJsStringPublic(HeaderText)}, {BaseValidator.ToJsStringPublic(ValidationGroup ?? "")});");
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -401,7 +413,9 @@ public class ValidationSummary : WebControl
         while (stack.Count > 0)
         {
             var current = stack.Pop();
-            if (current is BaseValidator validator && !validator.IsValid)
+            if (current is BaseValidator validator && !validator.IsValid &&
+                string.Equals(validator.ValidationGroup ?? "", ValidationGroup ?? "",
+                    StringComparison.OrdinalIgnoreCase))
                 yield return validator;
             foreach (var child in current.ChildrenSnapshot()) stack.Push(child);
         }
@@ -443,7 +457,7 @@ public abstract partial class BaseValidator
 window.__wfValidators = [];
 window.__wfSummaries = [];
 function WebForms_AddValidator(v) { window.__wfValidators.push(v); }
-function WebForms_AddSummary(id, header) { window.__wfSummaries.push({ id: id, header: header }); }
+function WebForms_AddSummary(id, header, group) { window.__wfSummaries.push({ id: id, header: header, group: group || '' }); }
 function WebForms_GetValue(id) {
     var el = document.getElementById(id);
     if (!el) return '';
@@ -456,10 +470,12 @@ function WebForms_Convert(value, dataType) {
     if (dataType == 'Date') return new Date(value).getTime();
     return value;
 }
-function Page_ClientValidate() {
+function Page_ClientValidate(group) {
+    group = group || '';
     var ok = true, messages = [];
     for (var i = 0; i < window.__wfValidators.length; i++) {
         var v = window.__wfValidators[i];
+        if ((v.group || '') != group) continue;
         var value = WebForms_GetValue(v.control);
         var valid = true;
         if (v.type == 'required') {
@@ -495,6 +511,7 @@ function Page_ClientValidate() {
     for (var s = 0; s < window.__wfSummaries.length; s++) {
         var summary = window.__wfSummaries[s], host = document.getElementById(summary.id);
         if (!host) continue;
+        if ((summary.group || '') != group) continue;
         var html = '';
         if (messages.length > 0) {
             if (summary.header) html += '<strong>' + summary.header + '</strong>';

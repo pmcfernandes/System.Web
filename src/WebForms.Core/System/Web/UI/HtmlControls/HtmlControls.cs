@@ -129,6 +129,7 @@ public class HtmlForm : HtmlControl
         WriteHiddenField(writer, "__EVENTTARGET", "");
         WriteHiddenField(writer, "__EVENTARGUMENT", "");
         WriteHiddenField(writer, "__VIEWSTATE", page?.RenderedViewState ?? "");
+        WriteHiddenField(writer, "__EVENTVALIDATION", page?.RenderedEventValidation ?? "");
 
         writer.Write(PostBackScript);
     }

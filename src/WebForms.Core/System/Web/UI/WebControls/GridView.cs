@@ -19,6 +19,32 @@ public class GridViewCommandEventArgs : CommandEventArgs
 public delegate void GridViewRowEventHandler(object source, GridViewRowEventArgs e);
 public delegate void GridViewCommandEventHandler(object source, GridViewCommandEventArgs e);
 
+/// <summary>Sort direction for <see cref="GridView"/> sorting.</summary>
+public enum SortDirection { Ascending, Descending }
+
+public class GridViewPageEventArgs : EventArgs
+{
+    public GridViewPageEventArgs(int newPageIndex) => NewPageIndex = newPageIndex;
+    public int NewPageIndex { get; }
+    public bool Cancel { get; set; }
+}
+
+public class GridViewSortEventArgs : EventArgs
+{
+    public GridViewSortEventArgs(string sortExpression, SortDirection sortDirection)
+    {
+        SortExpression = sortExpression;
+        SortDirection = sortDirection;
+    }
+
+    public string SortExpression { get; }
+    public SortDirection SortDirection { get; }
+    public bool Cancel { get; set; }
+}
+
+public delegate void GridViewPageEventHandler(object source, GridViewPageEventArgs e);
+public delegate void GridViewSortEventHandler(object source, GridViewSortEventArgs e);
+
 /// <summary>A table cell. Mirrors <c>System.Web.UI.WebControls.TableCell</c>.</summary>
 public class TableCell : WebControl, INamingContainer, IDataItemContainer
 {
@@ -79,6 +105,7 @@ public abstract class DataControlField
 {
     public string HeaderText { get; set; }
     public string FooterText { get; set; }
+    public string SortExpression { get; set; }
     public bool Visible { get; set; } = true;
 
     public virtual void InitializeHeaderCell(TableCell cell) => cell.Text = HeaderText ?? "";
@@ -209,6 +236,59 @@ public class GridView : WebControl, INamingContainer
 
     public DataControlFieldCollection Columns { get; } = new();
 
+    // ------------------------------------------------------------------
+    // Paging
+    // ------------------------------------------------------------------
+
+    public bool AllowPaging
+    {
+        get => ViewState["AllowPaging"] is bool b && b;
+        set => ViewState["AllowPaging"] = value;
+    }
+
+    public int PageSize
+    {
+        get => ViewState["PageSize"] is int i && i > 0 ? i : 10;
+        set => ViewState["PageSize"] = value;
+    }
+
+    public int PageIndex
+    {
+        get => ViewState["PageIndex"] is int i ? i : 0;
+        set => ViewState["PageIndex"] = value;
+    }
+
+    public int PageCount
+    {
+        get
+        {
+            var count = (_materialized ?? new List<object>()).Count;
+            return AllowPaging ? Math.Max(1, (int)Math.Ceiling(count / (double)PageSize)) : 1;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sorting
+    // ------------------------------------------------------------------
+
+    public bool AllowSorting
+    {
+        get => ViewState["AllowSorting"] is bool b && b;
+        set => ViewState["AllowSorting"] = value;
+    }
+
+    public string SortExpression
+    {
+        get => (string)ViewState["SortExpression"] ?? "";
+        set => ViewState["SortExpression"] = value;
+    }
+
+    public SortDirection SortDirection
+    {
+        get => ViewState["SortDirection"] is SortDirection d ? d : SortDirection.Ascending;
+        set => ViewState["SortDirection"] = value;
+    }
+
     public bool AutoGenerateColumns
     {
         get => ViewState["AutoGenerateColumns"] is not bool b || b;
@@ -236,6 +316,10 @@ public class GridView : WebControl, INamingContainer
     public event GridViewRowEventHandler RowDataBound;
     public event GridViewCommandEventHandler RowCommand;
     public event EventHandler SelectedIndexChanged;
+    public event GridViewPageEventHandler PageIndexChanging;
+    public event GridViewPageEventHandler PageIndexChanged;
+    public event GridViewSortEventHandler Sorting;
+    public event GridViewSortEventHandler Sorted;
 
     protected override string TagName => "table";
 
@@ -260,6 +344,7 @@ public class GridView : WebControl, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
         return _materialized = rows;
@@ -269,6 +354,9 @@ public class GridView : WebControl, INamingContainer
     {
         Controls.Clear();
         _rows.Clear();
+
+        rows = SortRows(rows);
+        rows = PageRows(rows);
 
         var fields = Columns.Count > 0
             ? Columns.ToList()
@@ -282,6 +370,7 @@ public class GridView : WebControl, INamingContainer
                 if (!field.Visible) continue;
                 var cell = new TableHeaderCell();
                 field.InitializeHeaderCell(cell);
+                AddSortLink(field, cell);
                 AddCell(header, cell);
             }
             Controls.Add(header);
@@ -303,6 +392,95 @@ public class GridView : WebControl, INamingContainer
             _rows.Add(row);
             RowCreated?.Invoke(this, new GridViewRowEventArgs(row));
         }
+
+        // Pager row.
+        if (AllowPaging && PageCount > 1)
+        {
+            var pager = new GridViewRow(-2, DataControlRowType.Pager, null);
+            var cell = new TableCell { ColumnSpan = Math.Max(1, fields.Count(f => f.Visible)) };
+
+            for (var p = 0; p < PageCount; p++)
+            {
+                if (p == PageIndex)
+                {
+                    cell.Controls.Add(new Literal { Text = " <b>" + (p + 1) + "</b> " });
+                }
+                else
+                {
+                    cell.Controls.Add(new LinkButton
+                    {
+                        Text = " " + (p + 1) + " ",
+                        CommandName = "Page",
+                        CommandArgument = p.ToString(),
+                        CausesValidation = false,
+                    });
+                }
+            }
+
+            AddCell(pager, cell);
+            Controls.Add(pager);
+            RowCreated?.Invoke(this, new GridViewRowEventArgs(pager));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sorting and paging
+    // ------------------------------------------------------------------
+
+    private List<object> SortRows(List<object> rows)
+    {
+        if (!AllowSorting || string.IsNullOrEmpty(SortExpression) || rows.Count < 2) return rows;
+
+        var first = rows.FirstOrDefault(r => r != null);
+        var property = first?.GetType().GetProperty(SortExpression,
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.IgnoreCase);
+        if (property == null) return rows;
+
+        var sorted = rows.ToList();
+        sorted.Sort((a, b) =>
+        {
+            var result = CompareValues(property.GetValue(a), property.GetValue(b));
+            return SortDirection == SortDirection.Ascending ? result : -result;
+        });
+        return sorted;
+    }
+
+    private static int CompareValues(object a, object b)
+    {
+        if (a == null && b == null) return 0;
+        if (a == null) return -1;
+        if (b == null) return 1;
+        if (a is IComparable comparable && a.GetType() == b.GetType()) return comparable.CompareTo(b);
+        return string.Compare(Convert.ToString(a), Convert.ToString(b), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private List<object> PageRows(List<object> rows)
+    {
+        if (!AllowPaging) return rows;
+
+        var pageCount = Math.Max(1, (int)Math.Ceiling(rows.Count / (double)PageSize));
+        if (PageIndex >= pageCount) PageIndex = pageCount - 1;
+        if (PageIndex < 0) PageIndex = 0;
+
+        return rows.Skip(PageIndex * PageSize).Take(PageSize).ToList();
+    }
+
+    private void AddSortLink(DataControlField field, TableCell cell)
+    {
+        if (!AllowSorting || string.IsNullOrEmpty(field.SortExpression)) return;
+
+        var isCurrent = string.Equals(SortExpression, field.SortExpression, StringComparison.OrdinalIgnoreCase);
+        var arrow = isCurrent ? (SortDirection == SortDirection.Ascending ? " ▲" : " ▼") : "";
+
+        cell.Text = "";
+        cell.Controls.Add(new LinkButton
+        {
+            Text = (field.HeaderText ?? "") + arrow,
+            CommandName = "Sort",
+            CommandArgument = field.SortExpression,
+            CausesValidation = false,
+        });
     }
 
     private static void AddCell(GridViewRow row, TableCell cell)
@@ -330,6 +508,39 @@ public class GridView : WebControl, INamingContainer
     protected internal override bool OnBubbleEvent(object source, EventArgs args)
     {
         if (args is not CommandEventArgs commandArgs) return false;
+
+        if (string.Equals(commandArgs.CommandName, "Page", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(Convert.ToString(commandArgs.CommandArgument), out var newPageIndex))
+        {
+            var pageArgs = new GridViewPageEventArgs(newPageIndex);
+            PageIndexChanging?.Invoke(this, pageArgs);
+            if (!pageArgs.Cancel)
+            {
+                PageIndex = newPageIndex;
+                PageIndexChanged?.Invoke(this, pageArgs);
+                DataBind();
+            }
+            return true;
+        }
+
+        if (string.Equals(commandArgs.CommandName, "Sort", StringComparison.OrdinalIgnoreCase))
+        {
+            var expression = Convert.ToString(commandArgs.CommandArgument);
+            var direction = string.Equals(SortExpression, expression, StringComparison.OrdinalIgnoreCase)
+                ? (SortDirection == SortDirection.Ascending ? SortDirection.Descending : SortDirection.Ascending)
+                : SortDirection.Ascending;
+
+            var sortArgs = new GridViewSortEventArgs(expression, direction);
+            Sorting?.Invoke(this, sortArgs);
+            if (!sortArgs.Cancel)
+            {
+                SortExpression = sortArgs.SortExpression;
+                SortDirection = sortArgs.SortDirection;
+                Sorted?.Invoke(this, sortArgs);
+                DataBind();
+            }
+            return true;
+        }
 
         var row = FindRow(source as Control);
         if (row != null && string.Equals(commandArgs.CommandName, "Select", StringComparison.OrdinalIgnoreCase))
@@ -375,6 +586,10 @@ public class GridView : WebControl, INamingContainer
             base.LoadViewState(state);
         }
 
-        if (rows != null) RebuildRows(rows);
+        if (rows != null)
+        {
+            _materialized = rows;
+            RebuildRows(rows);
+        }
     }
 }

@@ -20,6 +20,14 @@ function Post-Html($path, $fields) {
     return @{ Code = $code; Html = $html }
 }
 
+# Classic post-back form fields extracted from a rendered page.
+function Get-PostBackFields($html) {
+    return @{
+        "__VIEWSTATE"       = [regex]::Match($html, 'name="__VIEWSTATE"[^>]*value="([^"]*)"').Groups[1].Value
+        "__EVENTVALIDATION" = [regex]::Match($html, 'name="__EVENTVALIDATION"[^>]*value="([^"]*)"').Groups[1].Value
+    }
+}
+
 function Check($name, $cond) {
     if ($cond) { Write-Output "  [OK] $name" } else { Write-Output "  [FAIL] $name"; $script:failures++ }
 }
@@ -41,12 +49,11 @@ $dec = [System.Net.WebUtility]::HtmlDecode($r.Html)
 $greetTarget = [regex]::Match($dec, "__doPostBack\('([^']*GreetButton)',''\)").Groups[1].Value
 $nameField = [regex]::Match($r.Html, 'name="([^"]*NameBox)"').Groups[1].Value
 Check "names extracted from HTML" ($greetTarget -and $nameField)
-$r2 = Post-Html "/Default.aspx" @{
-    "__VIEWSTATE"   = $vs
-    "__EVENTTARGET" = $greetTarget
-    "__EVENTARGUMENT" = ""
-    $nameField = "Mundo"
-}
+$fields = Get-PostBackFields $r.Html
+$fields["__EVENTTARGET"] = $greetTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields[$nameField] = "Mundo"
+$r2 = Post-Html "/Default.aspx" $fields
 $decoded = [System.Net.WebUtility]::HtmlDecode($r2.Html)
 Check "HTTP 200" ($r2.Code -eq "200")
 Check "codebehind Click event" ($decoded -match "Welcome to WebForms")
@@ -67,11 +74,10 @@ $target = [regex]::Match($d3, "__doPostBack\('([^']*SelectProduct)',''\)").Group
 Check "Repeater post-back target" ($target -match "SelectProduct")
 
 Write-Output "== POST /Data.aspx (Repeater ItemCommand) =="
-$r4 = Post-Html "/Data.aspx" @{
-    "__VIEWSTATE" = $vs3
-    "__EVENTTARGET" = $target
-    "__EVENTARGUMENT" = ""
-}
+$fields = Get-PostBackFields $r3.Html
+$fields["__EVENTTARGET"] = $target
+$fields["__EVENTARGUMENT"] = ""
+$r4 = Post-Html "/Data.aspx" $fields
 $d4 = [System.Net.WebUtility]::HtmlDecode($r4.Html)
 Check "ItemCommand executed" ($d4 -match "you selected")
 Check "data restored from view state" ($d4 -match "Keyboard")
@@ -88,13 +94,12 @@ $dec5 = [System.Net.WebUtility]::HtmlDecode($r5.Html)
 $submitTarget = [regex]::Match($dec5, "__doPostBack\('([^']*SubmitButton)',''\)").Groups[1].Value
 $emailField = [regex]::Match($r5.Html, 'name="([^"]*EmailBox)"').Groups[1].Value
 $ageField = [regex]::Match($r5.Html, 'name="([^"]*AgeBox)"').Groups[1].Value
-$r6 = Post-Html "/Valid.aspx" @{
-    "__VIEWSTATE" = $vs5
-    "__EVENTTARGET" = $submitTarget
-    "__EVENTARGUMENT" = ""
-    $emailField = ""
-    $ageField = ""
-}
+$fields = Get-PostBackFields $r5.Html
+$fields["__EVENTTARGET"] = $submitTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields[$emailField] = ""
+$fields[$ageField] = ""
+$r6 = Post-Html "/Valid.aspx" $fields
 $d6 = [System.Net.WebUtility]::HtmlDecode($r6.Html)
 Check "validation failed as expected" ($d6 -match "required")
 Check "Page.IsValid = false in handler" (-not ($d6 -match "Valid registration"))
@@ -107,13 +112,39 @@ Check "master content" ($r7.Html -match "About this framework")
 $vs7 = [regex]::Match($r7.Html, 'name="__VIEWSTATE"[^>]*value="([^"]*)"').Groups[1].Value
 $dec7 = [System.Net.WebUtility]::HtmlDecode($r7.Html)
 $aboutTarget = [regex]::Match($dec7, "__doPostBack\('([^']*AboutButton)',''\)").Groups[1].Value
-$r8 = Post-Html "/About.aspx" @{
-    "__VIEWSTATE" = $vs7
-    "__EVENTTARGET" = $aboutTarget
-    "__EVENTARGUMENT" = ""
-}
+$fields = Get-PostBackFields $r7.Html
+$fields["__EVENTTARGET"] = $aboutTarget
+$fields["__EVENTARGUMENT"] = ""
+$r8 = Post-Html "/About.aspx" $fields
 $d8 = [System.Net.WebUtility]::HtmlDecode($r8.Html)
 Check "master cast + Web.config" ($d8 -match "SiteName: WebForms Sample" -and $d8 -match "available")
+
+Write-Output "== GET /Controls.aspx (user controls) =="
+$r10 = Get-Html "/Controls.aspx"
+$d10 = [System.Net.WebUtility]::HtmlDecode($r10.Html)
+Check "HTTP 200" ($r10.Code -eq "200")
+Check "user controls rendered" ($d10 -match "Counter A" -and $d10 -match "Counter B" -and $d10 -match "Reusable UI")
+Check "post-back links inside controls" ($r10.Html -match "__doPostBack")
+
+Write-Output "== POST /Controls.aspx (counter + custom events) =="
+$dec10 = [System.Net.WebUtility]::HtmlDecode($r10.Html)
+$incTarget = [regex]::Match($dec10, "__doPostBack\('([^']*CtrA[^']*Inc)',''\)").Groups[1].Value
+$fields = Get-PostBackFields $r10.Html
+$fields["__EVENTTARGET"] = $incTarget
+$fields["__EVENTARGUMENT"] = ""
+$r11 = Post-Html "/Controls.aspx" $fields
+$d11 = [System.Net.WebUtility]::HtmlDecode($r11.Html)
+Check "counter A incremented (Step=2)" ($d11 -match "Counter A: 2")
+Check "counter B keeps its own state" ($d11 -match "Counter B: 0")
+Check "custom event handler on the page" ($d11 -match "Counter A was hit")
+
+$cardTarget = [regex]::Match($dec10, "__doPostBack\('([^']*Card1[^']*SelectLink)',''\)").Groups[1].Value
+$fields = Get-PostBackFields $r10.Html
+$fields["__EVENTTARGET"] = $cardTarget
+$fields["__EVENTARGUMENT"] = ""
+$r12 = Post-Html "/Controls.aspx" $fields
+$d12 = [System.Net.WebUtility]::HtmlDecode($r12.Html)
+Check "user control custom event (CardSelected)" ($d12 -match "Card1 was selected")
 
 Write-Output "== GET / (default document) =="
 $r9 = Get-Html "/"

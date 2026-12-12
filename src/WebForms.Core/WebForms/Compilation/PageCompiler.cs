@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
 using System.Web;
+using System.Web.UI;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
@@ -11,7 +12,7 @@ namespace WebForms.Compilation;
 internal sealed class CompiledPage
 {
     public Type PageType { get; set; }
-    public Type MasterType { get; set; }
+    public List<Type> MasterTypes { get; set; } = new();
     public string VirtualPath { get; set; }
     public Assembly Assembly { get; set; }
 }
@@ -83,7 +84,55 @@ internal static class PageCompiler
         public AspxDocument Document;
         public string Inherits;
         public string CodebehindPath;
+        public bool IsMaster;
+        public bool IsUserControl;
     }
+
+    private static PageUnit ParseUnit(string unitVirtualPath, string unitPhysicalPath,
+        List<string> files, bool isMaster, bool isUserControl)
+    {
+        if (!File.Exists(unitPhysicalPath))
+            throw new HttpException(404, $"Page '{unitVirtualPath}' does not exist.");
+
+        files.Add(unitPhysicalPath);
+        var markup = File.ReadAllText(unitPhysicalPath);
+        var document = AspxParser.Parse(markup);
+        var directive = document.FindDirective("Page") ?? document.FindDirective("Master")
+                        ?? document.FindDirective("Control");
+
+        var unit = new PageUnit
+        {
+            VirtualPath = unitVirtualPath,
+            PhysicalPath = unitPhysicalPath,
+            Document = document,
+            Inherits = directive?["Inherits"],
+            IsMaster = isMaster,
+            IsUserControl = isUserControl,
+        };
+
+        var codebehind = directive?["Codebehind"] ?? directive?["CodeFile"];
+        if (!string.IsNullOrEmpty(codebehind))
+        {
+            var codebehindPath = Path.Combine(Path.GetDirectoryName(unitPhysicalPath),
+                codebehind.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(codebehindPath))
+            {
+                unit.CodebehindPath = codebehindPath;
+                files.Add(codebehindPath);
+            }
+            else if (!string.IsNullOrEmpty(unit.Inherits))
+            {
+                throw new HttpException(
+                    $"The codebehind '{codebehind}' referenced by '{unitVirtualPath}' was not found.");
+            }
+        }
+
+        return unit;
+    }
+
+    private static string ToPhysicalPath(string virtualPath) =>
+        Path.Combine(_siteRoot,
+            virtualPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
 
     private static CompiledPage CompileCore(string virtualPath, string physicalPath, List<string> files)
     {
@@ -91,52 +140,23 @@ internal static class PageCompiler
         var units = new List<PageUnit>();
         var currentVirtualPath = virtualPath;
         var currentPhysicalPath = physicalPath;
+        var isMaster = false;
 
         while (currentPhysicalPath != null)
         {
-            if (!File.Exists(currentPhysicalPath))
-                throw new HttpException(404, $"A página '{currentVirtualPath}' não existe.");
-
-            files.Add(currentPhysicalPath);
-            var markup = File.ReadAllText(currentPhysicalPath);
-            var document = AspxParser.Parse(markup);
-            var directive = document.FindDirective("Page") ?? document.FindDirective("Master");
-
-            var unit = new PageUnit
-            {
-                VirtualPath = currentVirtualPath,
-                PhysicalPath = currentPhysicalPath,
-                Document = document,
-                Inherits = directive?["Inherits"],
-            };
-
-            var codebehind = directive?["Codebehind"] ?? directive?["CodeFile"];
-            if (!string.IsNullOrEmpty(codebehind))
-            {
-                var codebehindPath = Path.Combine(Path.GetDirectoryName(currentPhysicalPath),
-                    codebehind.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(codebehindPath))
-                {
-                    unit.CodebehindPath = codebehindPath;
-                    files.Add(codebehindPath);
-                }
-                else if (!string.IsNullOrEmpty(unit.Inherits))
-                {
-                    throw new HttpException(
-                        $"O codebehind '{codebehind}' referenciado por '{currentVirtualPath}' não foi encontrado.");
-                }
-            }
-
+            var unit = ParseUnit(currentVirtualPath, currentPhysicalPath, files,
+                isMaster, isUserControl: false);
             units.Add(unit);
 
-            var masterFile = directive?["MasterPageFile"];
-            if (!string.IsNullOrEmpty(masterFile))
+            var directive = unit.Document.FindDirective("Page") ?? unit.Document.FindDirective("Master");
+            var masterVirtual = directive?["MasterPageFile"];
+            if (!string.IsNullOrEmpty(masterVirtual))
             {
-                currentVirtualPath = masterFile.StartsWith("~/", StringComparison.Ordinal)
-                    ? masterFile[1..]
-                    : masterFile;
-                currentPhysicalPath = Path.Combine(_siteRoot,
-                    currentVirtualPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+                currentVirtualPath = masterVirtual.StartsWith("~/", StringComparison.Ordinal)
+                    ? masterVirtual[1..]
+                    : masterVirtual;
+                currentPhysicalPath = ToPhysicalPath(currentVirtualPath);
+                isMaster = true;
             }
             else
             {
@@ -144,20 +164,54 @@ internal static class PageCompiler
             }
         }
 
-        // Generate sources. units[0] is the page, following entries are masters.
-        var syntaxTrees = new List<SyntaxTree>();
-        Type pageGeneratedType = null;
-        Type masterGeneratedType = null;
-        string pageGeneratedName = null;
-        string masterGeneratedName = null;
-
-        for (var i = 0; i < units.Count; i++)
+        // Discover user controls registered with Src="~/...".ascx (recursively).
+        for (var scan = 0; scan < units.Count; scan++)
         {
-            var unit = units[i];
-            var isMaster = i > 0;
+            foreach (var register in units[scan].Document.Registers)
+            {
+                if (string.IsNullOrEmpty(register.Src)) continue;
+
+                var srcVirtual = NormalizeVirtualPath(register.Src);
+                if (units.Any(u => string.Equals(u.VirtualPath, srcVirtual, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                units.Add(ParseUnit(srcVirtual, ToPhysicalPath(srcVirtual), files,
+                    isMaster: false, isUserControl: true));
+            }
+        }
+
+        // Map registered tag names to user control types.
+        var userControls = new Dictionary<string, UserControlRegistration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var unit in units.Where(u => u.IsUserControl))
+        {
+            var registration = new UserControlRegistration
+            {
+                GeneratedTypeName = MakeGeneratedTypeName(unit.VirtualPath),
+                Inherits = unit.Inherits,
+            };
+
+            foreach (var register in units.SelectMany(u => u.Document.Registers))
+            {
+                if (string.IsNullOrEmpty(register.Src) || string.IsNullOrEmpty(register.TagName)) continue;
+                if (!string.Equals(NormalizeVirtualPath(register.Src), unit.VirtualPath,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                userControls[(register.TagPrefix + ":" + register.TagName).ToLowerInvariant()] = registration;
+            }
+        }
+
+        // Generate sources. units[0] is the page, following entries are its
+        // master chain, then user controls.
+        var syntaxTrees = new List<SyntaxTree>();
+        string pageGeneratedName = null;
+        var masterGeneratedNames = new List<string>();
+
+        foreach (var unit in units)
+        {
             var generatedName = MakeGeneratedTypeName(unit.VirtualPath);
-            if (i == 0) pageGeneratedName = generatedName;
-            else if (i == 1) masterGeneratedName = generatedName;
+            if (unit == units[0]) pageGeneratedName = generatedName;
+            else if (unit.IsMaster) masterGeneratedNames.Add(generatedName);
 
             var includePartial = unit.CodebehindPath != null && !string.IsNullOrEmpty(unit.Inherits);
 
@@ -171,10 +225,12 @@ internal static class PageCompiler
             var generator = new PageGenerator(unit.Document, new GenerationOptions
             {
                 VirtualPath = unit.VirtualPath,
-                IsMaster = isMaster,
+                IsMaster = unit.IsMaster,
+                IsUserControl = unit.IsUserControl,
                 Inherits = unit.Inherits,
                 IncludePartialDesigner = includePartial,
                 GeneratedTypeName = generatedName,
+                UserControls = userControls,
             });
 
             var source = generator.Generate();
@@ -204,7 +260,7 @@ internal static class PageCompiler
         if (errors.Count > 0)
         {
             var message = new StringBuilder();
-            message.AppendLine($"Erros de compilação em '{virtualPath}':");
+            message.AppendLine($"Compilation errors in '{virtualPath}':");
             foreach (var error in errors.Take(15))
             {
                 var location = error.Location.GetLineSpan();
@@ -222,19 +278,152 @@ internal static class PageCompiler
         stream.Position = 0;
         var assembly = assemblyLoadContext.LoadFromStream(stream);
 
-        pageGeneratedType = assembly.GetType("WebForms.GeneratedPages." + pageGeneratedName, throwOnError: true);
-        masterGeneratedType = masterGeneratedName == null
-            ? null
-            : assembly.GetType("WebForms.GeneratedPages." + masterGeneratedName, throwOnError: true);
+        var pageGeneratedType = assembly.GetType("WebForms.GeneratedPages." + pageGeneratedName, throwOnError: true);
+        var masterTypes = masterGeneratedNames
+            .Select(name => assembly.GetType("WebForms.GeneratedPages." + name, throwOnError: true))
+            .ToList();
 
         return new CompiledPage
         {
             PageType = pageGeneratedType,
-            MasterType = masterGeneratedType,
+            MasterTypes = masterTypes,
             VirtualPath = virtualPath,
             Assembly = assembly,
         };
     }
+
+    private static string NormalizeVirtualPath(string virtualPath) =>
+        virtualPath.StartsWith("~/", StringComparison.Ordinal) ? virtualPath[1..] : virtualPath;
+
+    // ------------------------------------------------------------------
+    // Global.asax
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Compiles Global.asax and creates the application instance. Returns null
+    /// when the site has no Global.asax.
+    /// </summary>
+    public static HttpApplication GetApplication(string siteRoot)
+    {
+        lock (Sync)
+        {
+            _siteRoot = siteRoot;
+            var physicalPath = Path.Combine(siteRoot, "Global.asax");
+            if (!File.Exists(physicalPath)) return null;
+
+            var files = new List<string> { physicalPath };
+            var document = AspxParser.Parse(File.ReadAllText(physicalPath));
+            var directive = document.FindDirective("Application");
+            var inherits = directive?["Inherits"];
+
+            var syntaxTrees = new List<SyntaxTree>();
+            var codebehind = directive?["Codebehind"] ?? directive?["CodeFile"];
+            if (!string.IsNullOrEmpty(codebehind))
+            {
+                var codebehindPath = Path.Combine(siteRoot,
+                    codebehind.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(codebehindPath))
+                    throw new HttpException(
+                        $"The codebehind '{codebehind}' referenced by 'Global.asax' was not found.");
+
+                files.Add(codebehindPath);
+                syntaxTrees.Add(CSharpSyntaxTree.ParseText(
+                    SourceText.From(File.ReadAllText(codebehindPath), Encoding.UTF8),
+                    path: codebehindPath));
+            }
+
+            var scripts = string.Join("\n", document.ServerScripts);
+            var source = new StringBuilder();
+            source.AppendLine("// <auto-generated> generated by WebForms.Core </auto-generated>");
+            source.AppendLine("#nullable disable");
+            source.AppendLine("#pragma warning disable");
+            source.AppendLine("using System;");
+            source.AppendLine("using System.Web;");
+            source.AppendLine();
+
+            string generatedTypeName;
+            if (!string.IsNullOrEmpty(inherits))
+            {
+                generatedTypeName = null;
+                var lastDot = inherits.LastIndexOf('.');
+                var namespaceName = lastDot < 0 ? null : inherits[..lastDot];
+                var className = lastDot < 0 ? inherits : inherits[(lastDot + 1)..];
+
+                if (!string.IsNullOrEmpty(namespaceName))
+                {
+                    source.AppendLine($"namespace {namespaceName}");
+                    source.AppendLine("{");
+                    source.AppendLine($"    public partial class {className}");
+                    source.AppendLine("    {");
+                    source.AppendLine(Indent(scripts, "        "));
+                    source.AppendLine("    }");
+                    source.AppendLine("}");
+                }
+                else
+                {
+                    source.AppendLine($"public partial class {className}");
+                    source.AppendLine("{");
+                    source.AppendLine(Indent(scripts, "    "));
+                    source.AppendLine("}");
+                }
+            }
+            else
+            {
+                generatedTypeName = "__wf_global_asax";
+                source.AppendLine("namespace WebForms.GeneratedPages");
+                source.AppendLine("{");
+                source.AppendLine($"    public sealed class {generatedTypeName} : global::System.Web.HttpApplication");
+                source.AppendLine("    {");
+                source.AppendLine(Indent(scripts, "        "));
+                source.AppendLine("    }");
+                source.AppendLine("}");
+            }
+
+            syntaxTrees.Add(CSharpSyntaxTree.ParseText(
+                SourceText.From(source.ToString(), Encoding.UTF8),
+                path: "Global.asax.g.cs"));
+
+            var compilation = CSharpCompilation.Create(
+                assemblyName: "WebFormsGlobal_" + Guid.NewGuid().ToString("N"),
+                syntaxTrees: syntaxTrees,
+                references: GetReferences(),
+                options: new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Release));
+
+            var errors = compilation.GetDiagnostics()
+                .Where(d => d.Severity == DiagnosticSeverity.Error)
+                .ToList();
+            if (errors.Count > 0)
+            {
+                var message = new StringBuilder();
+                message.AppendLine("Compilation errors in 'Global.asax':");
+                foreach (var error in errors.Take(15))
+                {
+                    var location = error.Location.GetLineSpan();
+                    message.AppendLine(
+                        $"  {location.Path}({location.StartLinePosition.Line + 1},{location.StartLinePosition.Character + 1}): {error.GetMessage()}");
+                }
+                throw new HttpException(message.ToString());
+            }
+
+            var assemblyLoadContext = new AssemblyLoadContext(
+                "WebFormsGlobal_" + Guid.NewGuid().ToString("N"), isCollectible: true);
+            using var stream = new MemoryStream();
+            compilation.Emit(stream);
+            stream.Position = 0;
+            var assembly = assemblyLoadContext.LoadFromStream(stream);
+
+            var type = assembly.GetType(generatedTypeName ?? inherits, throwOnError: true);
+            var application = (HttpApplication)Activator.CreateInstance(type);
+            ControlEvents.AutoWireApplicationEvents(application);
+            return application;
+        }
+    }
+
+    private static string Indent(string text, string indent) =>
+        string.IsNullOrEmpty(text) ? "" :
+        string.Join("\n", text.Split('\n').Select(line => indent + line));
 
     private static string MakeGeneratedTypeName(string virtualPath)
     {

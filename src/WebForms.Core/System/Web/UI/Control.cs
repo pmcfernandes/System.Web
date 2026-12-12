@@ -36,6 +36,18 @@ public interface ITemplate
     void InstantiateIn(Control container);
 }
 
+/// <summary>Common contract for button controls (validation behaviour). Mirrors <c>System.Web.UI.IButtonControl</c>.</summary>
+public interface IButtonControl
+{
+    string Text { get; set; }
+    string CommandName { get; set; }
+    object CommandArgument { get; set; }
+    string ValidationGroup { get; set; }
+    bool CausesValidation { get; set; }
+
+    event EventHandler Click;
+}
+
 /// <summary>
 /// Base class for all ASP.NET server controls. Mirrors
 /// <c>System.Web.UI.Control</c>.
@@ -426,7 +438,7 @@ public static class DataBinder
         if (field != null) return field.GetValue(container);
 
         throw new HttpException(
-            $"DataBinder.Eval: a propriedade '{propertyName}' não existe em '{type.FullName}'.");
+            $"DataBinder.Eval: property '{propertyName}' does not exist on '{type.FullName}'.");
     }
 }
 
@@ -443,7 +455,7 @@ public static class ControlPropertySetter
             BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
         if (property == null || !property.CanWrite)
             throw new HttpException(
-                $"A propriedade '{propertyName}' não existe ou não é de escrita em '{target.GetType().FullName}'.");
+                $"Property '{propertyName}' does not exist or is not writable on '{target.GetType().FullName}'.");
 
         property.SetValue(target, ConvertValue(value, property.PropertyType, propertyName));
     }
@@ -460,7 +472,7 @@ public static class ControlPropertySetter
         }
 
         throw new HttpException(
-            $"Não foi possível definir o atributo HTML '{name}' em '{target.GetType().FullName}'.");
+            $"Could not set HTML attribute '{name}' on '{target.GetType().FullName}'.");
     }
 
     /// <summary>Reads a text-like value (Text/Value) from an arbitrary control.</summary>
@@ -525,7 +537,7 @@ public static class ControlPropertySetter
         catch (Exception ex) when (ex is not HttpException)
         {
             throw new HttpException(
-                $"Não foi possível converter o valor '{value}' para '{underlying.Name}' na propriedade '{propertyName}'.", ex);
+                $"Could not convert value '{value}' to '{underlying.Name}' for property '{propertyName}'.", ex);
         }
     }
 }
@@ -557,12 +569,12 @@ public static class ControlEvents
         var eventInfo = FindEvent(control.GetType(), normalized);
         if (eventInfo == null)
             throw new HttpException(
-                $"O evento '{eventName}' não existe em '{control.GetType().FullName}'.");
+                $"Event '{eventName}' does not exist on '{control.GetType().FullName}'.");
 
         var method = FindMethod(instance.GetType(), methodName);
         if (method == null)
             throw new HttpException(
-                $"O método '{methodName}' não foi encontrado em '{instance.GetType().FullName}' (evento '{eventName}').");
+                $"Method '{methodName}' was not found on '{instance.GetType().FullName}' (event '{eventName}').");
 
         eventInfo.AddEventHandler(control, CreateAdapter(eventInfo.EventHandlerType, method, instance));
     }
@@ -577,6 +589,30 @@ public static class ControlEvents
             var eventInfo = FindEvent(page.GetType(), mapping.Value);
             if (eventInfo == null) continue;
             eventInfo.AddEventHandler(page, CreateAdapter(eventInfo.EventHandlerType, method, page));
+        }
+    }
+
+    private static readonly Dictionary<string, string> ApplicationEventMap = new(StringComparer.Ordinal)
+    {
+        ["Application_Start"] = "ApplicationStart",
+        ["Application_End"] = "ApplicationEnd",
+        ["Session_Start"] = "SessionStart",
+        ["Session_End"] = "SessionEnd",
+        ["Application_Error"] = "ApplicationError",
+        ["Application_BeginRequest"] = "BeginRequest",
+        ["Application_EndRequest"] = "EndRequest",
+    };
+
+    /// <summary>Wires the conventional Global.asax handlers (Application_Start, ...).</summary>
+    public static void AutoWireApplicationEvents(object application)
+    {
+        foreach (var mapping in ApplicationEventMap)
+        {
+            var method = FindMethod(application.GetType(), mapping.Key);
+            if (method == null) continue;
+            var eventInfo = FindEvent(application.GetType(), mapping.Value);
+            if (eventInfo == null) continue;
+            eventInfo.AddEventHandler(application, CreateAdapter(eventInfo.EventHandlerType, method, application));
         }
     }
 
@@ -671,6 +707,6 @@ public static class ControlFactory
         }
 
         throw new HttpException(
-            $"Não foi possível resolver o controlo '{tagPrefix}:{tagName}'. Verifique a directiva @ Register.");
+            $"Could not resolve control '{tagPrefix}:{tagName}'. Check the @ Register directive.");
     }
 }

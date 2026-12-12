@@ -128,7 +128,7 @@ public class TextBox : WebControl, IPostBackDataHandler
 }
 
 /// <summary>Submit button. Mirrors <c>System.Web.UI.WebControls.Button</c>.</summary>
-public class Button : WebControl, IPostBackEventHandler
+public class Button : WebControl, IPostBackEventHandler, IButtonControl
 {
     public string Text
     {
@@ -140,6 +140,12 @@ public class Button : WebControl, IPostBackEventHandler
     {
         get => ViewState["CausesValidation"] is not bool b || b;
         set => ViewState["CausesValidation"] = value;
+    }
+
+    public string ValidationGroup
+    {
+        get => (string)ViewState["ValidationGroup"] ?? "";
+        set => ViewState["ValidationGroup"] = value;
     }
 
     public string CommandName
@@ -168,7 +174,7 @@ public class Button : WebControl, IPostBackEventHandler
         base.AddAttributesToRender(writer);
         writer.AddAttribute("name", UniqueID);
         writer.AddAttribute("value", Text);
-        writer.AddAttribute("onclick", ClientScriptHelper.BuildPostBackHandler(this, CausesValidation, OnClientClick));
+        writer.AddAttribute("onclick", ClientScriptHelper.BuildPostBackHandler(this, OnClientClick));
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -192,7 +198,7 @@ public class Button : WebControl, IPostBackEventHandler
 }
 
 /// <summary>Link-styled button. Mirrors <c>System.Web.UI.WebControls.LinkButton</c>.</summary>
-public class LinkButton : WebControl, IPostBackEventHandler
+public class LinkButton : WebControl, IPostBackEventHandler, IButtonControl
 {
     public string Text
     {
@@ -204,6 +210,12 @@ public class LinkButton : WebControl, IPostBackEventHandler
     {
         get => ViewState["CausesValidation"] is not bool b || b;
         set => ViewState["CausesValidation"] = value;
+    }
+
+    public string ValidationGroup
+    {
+        get => (string)ViewState["ValidationGroup"] ?? "";
+        set => ViewState["ValidationGroup"] = value;
     }
 
     public string CommandName
@@ -225,7 +237,7 @@ public class LinkButton : WebControl, IPostBackEventHandler
     {
         base.AddAttributesToRender(writer);
         writer.AddAttribute("href",
-            ClientScriptHelper.BuildPostBackHref(this, CausesValidation));
+            ClientScriptHelper.BuildPostBackHref(this));
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -719,19 +731,25 @@ public class ListBox : ListControl
 /// <summary>Builds client-side post-back script for buttons and links.</summary>
 internal static class ClientScriptHelper
 {
-    public static string BuildPostBackHandler(Control control, bool causesValidation, string onClientClick)
+    public static string BuildPostBackHandler(IButtonControl button, string onClientClick)
     {
+        var control = (Control)button;
         var script = "";
         if (!string.IsNullOrEmpty(onClientClick)) script += onClientClick + ";";
-        if (causesValidation) script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate()) return false; } ";
+        if (button.CausesValidation)
+            script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate(" +
+                BaseValidator.ToJsStringPublic(button.ValidationGroup ?? "") + ")) return false; } ";
         script += $"__doPostBack('{control.UniqueID}','');return false;";
         return script;
     }
 
-    public static string BuildPostBackHref(Control control, bool causesValidation)
+    public static string BuildPostBackHref(IButtonControl button)
     {
+        var control = (Control)button;
         var script = "";
-        if (causesValidation) script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate()) return false; } ";
+        if (button.CausesValidation)
+            script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate(" +
+                BaseValidator.ToJsStringPublic(button.ValidationGroup ?? "") + ")) return false; } ";
         script += $"__doPostBack('{control.UniqueID}','');return false;";
         return "javascript:" + script;
     }

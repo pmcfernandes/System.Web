@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using WebForms.Compilation;
 
 namespace WebForms.Hosting;
@@ -25,7 +26,7 @@ internal static class PageExecutor
             if (!File.Exists(physicalPath))
             {
                 coreContext.Response.StatusCode = 404;
-                await coreContext.Response.WriteAsync($"<html><body><h1>404 - '{virtualPath}' não encontrado.</h1></body></html>");
+                await coreContext.Response.WriteAsync($"<html><body><h1>404 - '{virtualPath}' not found.</h1></body></html>");
                 return;
             }
 
@@ -43,8 +44,16 @@ internal static class PageExecutor
                 Request = { PhysicalPath = physicalPath },
             };
 
+            // Global.asax: Session_Start for the first request of a session.
+            var application = System.Web.HttpApplication.Instance;
+            if (application != null && webContext.Session["__wfSessionStarted"] == null)
+            {
+                webContext.Session["__wfSessionStarted"] = true;
+                application.RaiseSessionStart();
+            }
+
             var page = (System.Web.UI.Page)Activator.CreateInstance(compiled.PageType);
-            page.MasterType = compiled.MasterType;
+            page.MasterChain = compiled.MasterTypes;
             page.ProcessRequest(webContext);
 
             await WriteResponseAsync(coreContext, webContext);
@@ -88,6 +97,8 @@ internal static class PageExecutor
 
     private static async Task HandleErrorAsync(HttpContext coreContext, System.Web.HttpContext webContext, Exception ex)
     {
+        System.Web.HttpApplication.Instance?.RaiseApplicationError();
+
         var configuration = System.Web.Configuration.WebConfigurationManager.CustomErrors;
         var isRemote = coreContext.Connection.RemoteIpAddress != null &&
                        !System.Net.IPAddress.IsLoopback(coreContext.Connection.RemoteIpAddress);
@@ -110,8 +121,8 @@ internal static class PageExecutor
         coreContext.Response.ContentType = "text/html; charset=utf-8";
 
         var body = new StringBuilder();
-        body.AppendLine("<html><head><title>Erro</title></head><body>");
-        body.AppendLine($"<h1>{statusCode} - Erro no processamento da página</h1>");
+        body.AppendLine("<html><head><title>Error</title></head><body>");
+        body.AppendLine($"<h1>{statusCode} - Error processing the page</h1>");
 
         if (showDetails)
         {
@@ -121,7 +132,7 @@ internal static class PageExecutor
         }
         else
         {
-            body.AppendLine("<p>Ocorreu um erro ao processar o pedido. Contacte o administrador.</p>");
+            body.AppendLine("<p>An error occurred while processing the request. Contact the administrator.</p>");
         }
 
         body.AppendLine("</body></html>");
@@ -143,28 +154,37 @@ public sealed class WebFormsMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        var path = context.Request.Path.Value ?? "/";
-
-        string virtualPath = null;
-        if (path.EndsWith(".aspx", StringComparison.OrdinalIgnoreCase))
+        var application = System.Web.HttpApplication.Instance;
+        application?.RaiseBeginRequest();
+        try
         {
-            virtualPath = path;
-        }
-        else if (path.EndsWith("/", StringComparison.Ordinal) || path == "/")
-        {
-            var candidate = Path.Combine(_siteRoot, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar),
-                "Default.aspx");
-            if (File.Exists(candidate))
-                virtualPath = (path.EndsWith("/") ? path : path + "/") + "Default.aspx";
-        }
+            var path = context.Request.Path.Value ?? "/";
 
-        if (virtualPath == null)
-        {
-            await _next(context);
-            return;
-        }
+            string virtualPath = null;
+            if (path.EndsWith(".aspx", StringComparison.OrdinalIgnoreCase))
+            {
+                virtualPath = path;
+            }
+            else if (path.EndsWith("/", StringComparison.Ordinal) || path == "/")
+            {
+                var candidate = Path.Combine(_siteRoot, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar),
+                    "Default.aspx");
+                if (File.Exists(candidate))
+                    virtualPath = (path.EndsWith("/") ? path : path + "/") + "Default.aspx";
+            }
 
-        await PageExecutor.ExecuteAsync(context, _siteRoot, virtualPath);
+            if (virtualPath == null)
+            {
+                await _next(context);
+                return;
+            }
+
+            await PageExecutor.ExecuteAsync(context, _siteRoot, virtualPath);
+        }
+        finally
+        {
+            application?.RaiseEndRequest();
+        }
     }
 }
 
@@ -180,6 +200,13 @@ public static class WebFormsAppExtensions
         PageCompiler.Configure(siteRoot);
         System.Web.Configuration.WebConfigurationManager.Initialize(
             Path.Combine(siteRoot, "web.config"));
+
+        // Global.asax: application events (Application_Start, ...).
+        System.Web.HttpApplication.Instance = PageCompiler.GetApplication(siteRoot);
+        System.Web.HttpApplication.Instance?.RaiseApplicationStart();
+
+        var lifetime = app.ApplicationServices.GetService<IHostApplicationLifetime>();
+        lifetime?.ApplicationStopping.Register(() => System.Web.HttpApplication.Instance?.RaiseApplicationEnd());
 
         return app.UseMiddleware<WebFormsMiddleware>(siteRoot);
     }

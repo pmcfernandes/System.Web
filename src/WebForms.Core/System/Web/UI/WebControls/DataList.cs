@@ -83,6 +83,7 @@ public class Repeater : Control, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
         return _materialized = rows;
@@ -173,7 +174,11 @@ public class Repeater : Control, INamingContainer
             base.LoadViewState(state);
         }
 
-        if (rows != null) RebuildItems(rows);
+        if (rows != null)
+        {
+            _materialized = rows;
+            RebuildItems(rows);
+        }
     }
 }
 
@@ -293,6 +298,7 @@ public class DataList : WebControl, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
         return _materialized = rows;
@@ -468,6 +474,10 @@ public class DataList : WebControl, INamingContainer
             base.LoadViewState(state);
         }
 
-        if (rows != null) RebuildItems(rows);
+        if (rows != null)
+        {
+            _materialized = rows;
+            RebuildItems(rows);
+        }
     }
 }

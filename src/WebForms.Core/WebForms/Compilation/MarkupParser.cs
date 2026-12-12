@@ -110,6 +110,7 @@ internal sealed class RegisterDirective
     public string TagName { get; set; }
     public string Namespace { get; set; }
     public string Assembly { get; set; }
+    public string Src { get; set; }
 }
 
 // ----------------------------------------------------------------------
@@ -291,6 +292,7 @@ internal static class AspxParser
                 TagName = directive["TagName"],
                 Namespace = directive["Namespace"],
                 Assembly = directive["Assembly"],
+                Src = directive["Src"],
             });
         }
     }

@@ -44,6 +44,11 @@ public sealed class PagesSettings
     public bool AutoEventWireup { get; set; } = true;
 }
 
+public sealed class MachineKeySettings
+{
+    public string ValidationKey { get; set; }
+}
+
 /// <summary>
 /// Reads web.config. Mirrors <c>System.Web.Configuration.WebConfigurationManager</c>.
 /// </summary>
@@ -58,6 +63,7 @@ public static class WebConfigurationManager
     public static CompilationSettings Compilation { get; private set; } = new();
     public static CustomErrorsSettings CustomErrors { get; private set; } = new();
     public static PagesSettings Pages { get; private set; } = new();
+    public static MachineKeySettings MachineKey { get; private set; } = new();
 
     /// <summary>Points the configuration system at a web.config file.</summary>
     public static void Initialize(string configFilePath)
@@ -85,6 +91,7 @@ public static class WebConfigurationManager
             var compilation = new CompilationSettings();
             var customErrors = new CustomErrorsSettings();
             var pages = new PagesSettings();
+            var machineKey = new MachineKeySettings();
 
             if (File.Exists(_configFilePath))
             {
@@ -128,6 +135,10 @@ public static class WebConfigurationManager
                         if ((string)pagesNode.Attribute("enableSessionState") is { } ess)
                             pages.EnableSessionState = !string.Equals(ess, "false", StringComparison.OrdinalIgnoreCase);
                     }
+
+                    var machineKeyNode = systemWeb?.Element("machineKey");
+                    if (machineKeyNode != null)
+                        machineKey.ValidationKey = (string)machineKeyNode.Attribute("validationKey");
                 }
                 catch (System.Xml.XmlException)
                 {
@@ -140,6 +151,7 @@ public static class WebConfigurationManager
             Compilation = compilation;
             CustomErrors = customErrors;
             Pages = pages;
+            MachineKey = machineKey;
             _lastWrite = lastWrite;
         }
     }

@@ -17,6 +17,47 @@ public abstract class TemplateControl : Control
     /// <summary>When true (default), the conventional Page_* handlers are wired automatically.</summary>
     public bool AutoEventWireup { get; set; } = true;
 
+    /// <summary>Gets the master page of this page or master page (nested masters).</summary>
+    public MasterPage Master { get; internal set; }
+
+    /// <summary>The compiled type of the next master in the chain.</summary>
+    internal Type MasterType { get; set; }
+
+    /// <summary>Compiled &lt;asp:Content&gt; templates, installed into the master's placeholders.</summary>
+    internal Dictionary<string, ITemplate> ContentTemplates { get; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Registers a compiled &lt;asp:Content&gt; template for a master page placeholder.</summary>
+    public void RegisterContentTemplate(string contentPlaceHolderId, ITemplate template) =>
+        ContentTemplates[contentPlaceHolderId] = template;
+
+    /// <summary>
+    /// Creates the master page of this template control, installs the
+    /// registered content templates into its placeholders and recurses for
+    /// nested master pages.
+    /// </summary>
+    internal void AttachMaster(IReadOnlyList<Type> masterChain, int index)
+    {
+        if (masterChain == null || index >= masterChain.Count) return;
+
+        var master = (MasterPage)Activator.CreateInstance(masterChain[index]);
+        Controls.Add(master);
+        Master = master;
+        master.Construct();
+        if (master.AutoEventWireup) ControlEvents.AutoWirePageEvents(master);
+
+        // Build the nested chain first: with nested masters, this level's
+        // placeholders live inside the master's own content templates.
+        if (master.MasterPageFile != null)
+            master.AttachMaster(masterChain, index + 1);
+
+        foreach (var template in ContentTemplates)
+        {
+            var placeholder = master.FindControl(template.Key);
+            if (placeholder != null) template.Value.InstantiateIn(placeholder);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Request intrinsics (available on pages and master pages)
     // ------------------------------------------------------------------
@@ -55,7 +96,11 @@ public class MasterPage : TemplateControl
 {
     public string MasterPageFile { get; set; }
 
-    protected internal override void Render(HtmlTextWriter writer) => RenderBody(writer);
+    protected internal override void Render(HtmlTextWriter writer)
+    {
+        if (Master != null) Master.RenderControl(writer);
+        else RenderBody(writer);
+    }
 }
 
 /// <summary>
@@ -64,9 +109,6 @@ public class MasterPage : TemplateControl
 /// </summary>
 public class Page : TemplateControl
 {
-    private readonly Dictionary<string, ITemplate> _contentTemplates =
-        new(StringComparer.OrdinalIgnoreCase);
-
     private readonly ClientScriptManager _clientScript = new();
     private HttpContext _context;
     private bool _isPostBack;
@@ -78,7 +120,7 @@ public class Page : TemplateControl
     public string MasterPageFile { get; set; }
     public string Title { get; set; } = "";
     public string ErrorPage { get; set; }
-    public bool EnableEventValidation { get; set; }
+    public bool EnableEventValidation { get; set; } = true;
 
     // ------------------------------------------------------------------
     // Intrinsics
@@ -93,11 +135,15 @@ public class Page : TemplateControl
     public override ClientScriptManager ClientScript => _clientScript;
     public override bool IsPostBack => _isPostBack;
     public override bool IsValid { get; internal set; } = true;
-    public MasterPage Master { get; internal set; }
-    internal Type MasterType { get; set; }
+
+    /// <summary>The compiled types of the master page chain (page's master, its master, ...).</summary>
+    internal List<Type> MasterChain { get; set; }
 
     /// <summary>The rendered __VIEWSTATE value for this request.</summary>
     public string RenderedViewState { get; private set; } = "";
+
+    /// <summary>The rendered __EVENTVALIDATION value for this request.</summary>
+    public string RenderedEventValidation { get; private set; } = "";
 
     /// <summary>Gets the <c>form runat="server"</c> control on the page.</summary>
     public HtmlControls.HtmlForm Form => FindControlOfType<HtmlControls.HtmlForm>();
@@ -124,10 +170,6 @@ public class Page : TemplateControl
     protected internal virtual void OnLoadComplete(EventArgs e) => LoadComplete?.Invoke(this, e);
     protected internal virtual void OnPreRenderComplete(EventArgs e) => PreRenderComplete?.Invoke(this, e);
     protected virtual void OnError(EventArgs e) => Error?.Invoke(this, e);
-
-    /// <summary>Registers a compiled &lt;asp:Content&gt; template for a master page placeholder.</summary>
-    public void RegisterContentTemplate(string contentPlaceHolderId, ITemplate template) =>
-        _contentTemplates[contentPlaceHolderId] = template;
 
     // ------------------------------------------------------------------
     // Request processing
@@ -162,9 +204,20 @@ public class Page : TemplateControl
             {
                 foreach (var handler in changedHandlers) handler.RaisePostDataChangedEvent();
 
-                if (HasValidators()) Validate();
+                // Automatic validation: the group comes from the button that
+                // caused the post-back (like ASP.NET's IButtonControl behaviour).
+                var eventTarget = form["__EVENTTARGET"];
+                var postBackSource = FindControlByUniqueID(eventTarget) as IButtonControl;
+                var validationGroup = postBackSource?.ValidationGroup ?? string.Empty;
 
-                RaisePostBackEvent(form["__EVENTTARGET"], form["__EVENTARGUMENT"]);
+                if (postBackSource == null || postBackSource.CausesValidation)
+                {
+                    if (HasValidators(validationGroup)) Validate(validationGroup);
+                }
+
+                ValidateEventTarget(form["__EVENTVALIDATION"], eventTarget);
+
+                RaisePostBackEvent(eventTarget, form["__EVENTARGUMENT"]);
             }
 
             RaiseLifecycle(control => control.OnPreRender(EventArgs.Empty));
@@ -219,25 +272,13 @@ public class Page : TemplateControl
             phase(ordered[i]);
     }
 
-    /// <summary>Builds the control tree and attaches the master page.</summary>
+    /// <summary>Builds the control tree and attaches the master page chain.</summary>
     internal void ConstructFramework()
     {
         Construct();
 
-        if (MasterPageFile != null && MasterType != null)
-        {
-            var master = (MasterPage)Activator.CreateInstance(MasterType);
-            Controls.Add(master);
-            Master = master;
-            master.Construct();
-            if (master.AutoEventWireup) ControlEvents.AutoWirePageEvents(master);
-
-            foreach (var template in _contentTemplates)
-            {
-                var placeholder = master.FindControl(template.Key);
-                if (placeholder != null) template.Value.InstantiateIn(placeholder);
-            }
-        }
+        if (MasterPageFile != null)
+            AttachMaster(MasterChain, 0);
     }
 
     // ------------------------------------------------------------------
@@ -257,16 +298,27 @@ public class Page : TemplateControl
         return false;
     }
 
-    /// <summary>Validates all validation controls on the page.</summary>
-    public void Validate()
+    /// <summary>Validates all validation controls in the default (empty) validation group.</summary>
+    public void Validate() => Validate(string.Empty);
+
+    /// <summary>Validates the validation controls that belong to the given validation group.</summary>
+    public void Validate(string validationGroup)
     {
         IsValid = true;
         foreach (var validator in CollectValidators(this))
         {
+            if (!InGroup(validator, validationGroup)) continue;
             validator.Validate();
             if (!validator.IsValid) IsValid = false;
         }
     }
+
+    private static bool InGroup(WebControls.BaseValidator validator, string validationGroup) =>
+        string.Equals(validator.ValidationGroup ?? "", validationGroup ?? "",
+            StringComparison.OrdinalIgnoreCase);
+
+    private bool HasValidators(string validationGroup) =>
+        CollectValidators(this).Any(v => InGroup(v, validationGroup));
 
     private static List<BaseValidator> CollectValidators(Control root)
     {
@@ -330,7 +382,47 @@ public class Page : TemplateControl
         SaveRecursive(this, states);
 
         var json = ViewStateSerializer.Encode(states)?.ToJsonString() ?? "null";
-        RenderedViewState = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+        RenderedViewState = ViewStateProtector.Protect(json);
+        SaveEventValidation();
+    }
+
+    /// <summary>
+    /// Signs the list of valid post-back targets (__EVENTVALIDATION), like
+    /// ASP.NET's event validation feature.
+    /// </summary>
+    private void SaveEventValidation()
+    {
+        if (!EnableEventValidation)
+        {
+            RenderedEventValidation = "";
+            return;
+        }
+
+        var targets = new List<string>();
+        CollectEventTargets(this, targets);
+        RenderedEventValidation = ViewStateProtector.Protect(string.Join("\n", targets));
+    }
+
+    private static void CollectEventTargets(Control control, List<string> targets)
+    {
+        if (control is IPostBackEventHandler) targets.Add(control.UniqueID);
+        foreach (var child in control.ChildrenSnapshot()) CollectEventTargets(child, targets);
+    }
+
+    private void ValidateEventTarget(string signedTargets, string eventTarget)
+    {
+        if (!EnableEventValidation || string.IsNullOrEmpty(eventTarget)) return;
+
+        // A page with a server form always round-trips the field: its absence
+        // means the post-back did not come from a rendered page.
+        if (string.IsNullOrEmpty(signedTargets))
+            throw new HttpException(
+                "Invalid postback or event callback. The event validation field is missing.");
+
+        var targets = ViewStateProtector.Unprotect(signedTargets, "event validation").Split('\n');
+        if (!targets.Contains(eventTarget))
+            throw new HttpException(
+                "Invalid postback or event callback. The event target is not valid for this page.");
     }
 
     private void SaveRecursive(Control control, Dictionary<string, object> states)
@@ -349,11 +441,10 @@ public class Page : TemplateControl
 
         try
         {
-            var json = Encoding.UTF8.GetString(Convert.FromBase64String(encodedState));
+            var json = ViewStateProtector.Unprotect(encodedState, "view state");
             if (ViewStateSerializer.Decode(JsonNode.Parse(json)) is Dictionary<string, object> states)
                 RestoreRecursive(this, states);
         }
-        catch (FormatException) { }
         catch (System.Text.Json.JsonException) { }
     }
 
