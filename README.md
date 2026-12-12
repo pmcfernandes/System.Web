@@ -1,0 +1,208 @@
+# WebForms — a C# framework for .NET (ASP.NET Web Forms 4.0 style)
+
+A C# framework for .NET that recreates the **ASP.NET Web Forms 4.0** programming
+model: `.aspx` pages with `.aspx.cs` codebehind, `runat="server"` server
+controls, view state, post-backs, master pages, validation controls and data
+binding — all compiled at runtime with Roslyn, just like classic ASP.NET.
+
+```aspx
+<%@ Page Language="C#" AutoEventWireup="true" Codebehind="Default.aspx.cs"
+    Inherits="WebFormsSite._Default" MasterPageFile="~/Site.master" Title="Home" %>
+
+<asp:Content ID="Content1" ContentPlaceHolderID="MainContent" runat="server">
+    <asp:TextBox ID="NameBox" runat="server" />
+    <asp:Button ID="GreetButton" runat="server" Text="Greet" OnClick="GreetButton_Click" />
+    <asp:Label ID="Greeting" runat="server" />
+</asp:Content>
+```
+
+```csharp
+// Default.aspx.cs — codebehind identical to ASP.NET 4.0
+using System;
+using System.Web.UI;
+
+namespace WebFormsSite
+{
+    public partial class _Default : Page
+    {
+        protected void Page_Load(object sender, EventArgs e) { }
+
+        protected void GreetButton_Click(object sender, EventArgs e)
+        {
+            Greeting.Text = "Hello, " + NameBox.Text + "!";
+        }
+    }
+}
+```
+
+## Repository layout
+
+| Folder | Contents |
+|---|---|
+| `src/WebForms.Core` | The framework (`System.Web.*` namespaces, compiler, hosting) |
+| `samples/WebFormsSite` | Sample site (master page, data binding, validation) |
+| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (22 tests) |
+| `tests/smoke-test.ps1` | HTTP smoke test against the running sample site |
+
+## Running
+
+```bash
+dotnet run --project samples/WebFormsSite
+# open http://localhost:5177/Default.aspx
+```
+
+Tests:
+
+```bash
+dotnet test tests/WebForms.Core.Tests          # 22 unit + end-to-end tests
+pwsh tests/smoke-test.ps1                      # HTTP smoke test (site must be running)
+```
+
+## Using it in an application
+
+1. Reference `WebForms.Core` from your web project (`Microsoft.NET.Sdk.Web`).
+2. Exclude codebehind from normal compilation (it is compiled at runtime):
+
+```xml
+<ItemGroup>
+  <Compile Remove="**\*.aspx.cs;**\*.master.cs" />
+</ItemGroup>
+```
+
+3. Register the host in `Program.cs`:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddDistributedMemoryCache();
+builder.Services.AddSession();          // optional, for Session["..."]
+var app = builder.Build();
+app.UseSession();                       // optional
+app.UseWebForms();                      // handles *.aspx
+app.Run();
+```
+
+4. Optionally add a `web.config` at the root:
+
+```xml
+<configuration>
+  <appSettings>
+    <add key="SiteName" value="My Site" />
+  </appSettings>
+  <connectionStrings>
+    <add name="Default" connectionString="..." providerName="System.Data.SqlClient" />
+  </connectionStrings>
+  <system.web>
+    <compilation debug="true" />
+    <customErrors mode="RemoteOnly" defaultRedirect="~/Error.aspx" />
+    <pages enableViewState="true" />
+  </system.web>
+</configuration>
+```
+
+## Features
+
+### Page lifecycle (like ASP.NET 4.0)
+
+```
+Construct (builds the control tree)
+→ OnInit → OnInitComplete
+→ LoadViewState (restores __VIEWSTATE)
+→ LoadPostData (IPostBackDataHandler)
+→ OnLoad
+→ RaisePostDataChangedEvent → RaisePostBackEvent (__EVENTTARGET)
+→ OnPreRender → OnPreRenderComplete
+→ SaveViewState → Render → OnUnload
+```
+
+- `AutoEventWireup="true"` automatically wires `Page_Init`, `Page_Load`,
+  `Page_PreRender`, `Page_Unload`, `Page_Error`, etc.
+- `IsPostBack`, `ViewState`, `Request`, `Response`, `Server`, `Session`,
+  `Application`, `Cache`, `ClientScript`, `Master`, `Page.IsValid`.
+
+### Server controls (`runat="server"`)
+
+| Type | Controls |
+|---|---|
+| `System.Web.UI.WebControls` | `Label`, `TextBox`, `Button`, `LinkButton`, `CheckBox`, `RadioButton`, `DropDownList`, `ListBox`, `ListItem`, `HiddenField`, `Panel`, `PlaceHolder`, `HyperLink`, `Image`, `Literal`, `Content`, `ContentPlaceHolder` |
+| Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`) |
+| Validation | `RequiredFieldValidator`, `CompareValidator`, `RangeValidator`, `RegularExpressionValidator`, `ValidationSummary` |
+| `System.Web.UI.HtmlControls` | `HtmlForm`, `HtmlGenericControl`, `HtmlAnchor`, `HtmlImage`, `HtmlInputText`, `HtmlInputPassword`, `HtmlInputHidden`, `HtmlInputSubmit`, `HtmlInputButton`, `HtmlInputReset`, `HtmlInputCheckBox`, `HtmlTitle` |
+
+- Server events: `OnClick="Handler"`, `OnTextChanged`, `OnCheckedChanged`,
+  `OnItemCommand`, `OnRowCommand`, `OnServerClick`, ...
+- Plain HTML attributes (`class`, `style`, `onclick`, ...) pass through to the output.
+
+### Data binding
+
+```aspx
+<asp:Repeater ID="R1" runat="server" OnItemCommand="R1_ItemCommand">
+  <HeaderTemplate><ul></HeaderTemplate>
+  <ItemTemplate>
+    <li><%# Eval("Name") %> — <%# Eval("Price", "{0:C}") %>
+      <asp:LinkButton ID="Pick" runat="server" CommandName="select"
+          CommandArgument='<%# Eval("Name") %>' />
+    </li>
+  </ItemTemplate>
+  <FooterTemplate></ul></FooterTemplate>
+</asp:Repeater>
+```
+
+- `<%# Eval("X") %>` / `<%# Bind("X") %>` — inside templates they evaluate
+  against the item's `DataItem`; at page level against `Page.DataItem`.
+- `<%= expr %>` writes directly to the output; `<%: expr %>` writes HTML-encoded.
+- `<% if (...) { %>...<% } %>` — code blocks are supported in the render phase.
+- Data controls keep their data in **view state**: just call `DataBind()` inside
+  `if (!IsPostBack)` — rows are rebuilt on post-back.
+
+### Master pages
+
+```aspx
+<%@ Master Language="C#" Codebehind="Site.master.cs" Inherits="WebFormsSite.SiteMaster" %>
+...
+<asp:ContentPlaceHolder ID="MainContent" runat="server">...</asp:ContentPlaceHolder>
+```
+
+`<asp:Content ContentPlaceHolderID="MainContent" runat="server">` fills the
+placeholder; codebehind accesses the master with `((SiteMaster)Master)`.
+
+### View state and post-back
+
+- `__VIEWSTATE`, `__EVENTTARGET`, `__EVENTARGUMENT` and `__doPostBack` are
+  generated automatically by `<form runat="server">`.
+- `IPostBackDataHandler` / `IPostBackEventHandler` follow ASP.NET semantics.
+- Non-serializable values are kept server-side (cache) and referenced by token.
+
+### Web.config
+
+`WebConfigurationManager.AppSettings`, `.ConnectionStrings`, `.Compilation.Debug`,
+`.CustomErrors` (mode `Off`/`On`/`RemoteOnly` + `defaultRedirect`), `.Pages`.
+`System.Configuration.ConfigurationManager` is also available.
+The file is automatically reloaded when changed.
+
+## Known limitations
+
+- No `GridView` paging/sorting/editing, `FormView`, `DetailsView`, `Wizard`.
+- No `Global.asax` (`Application_Start`), `UserControl` (`.ascx`) or nested masters.
+- No `ValidationGroup` and no `AutoPostBack` on HTML controls.
+- `<% %>` blocks spanning server controls (e.g. an `if` with server controls
+  inside the branch) are not supported — use control `Visible` or templates.
+
+## Architecture
+
+```
+WebForms.Core
+├── System/Web            HttpContext/Request/Response/Session/Cache
+├── System/Web/Configuration   WebConfigurationManager (web.config)
+├── System/Web/UI         Control, Page, MasterPage, StateBag, HtmlTextWriter,
+│                         DataBinder, BindingContext, ClientScriptManager
+│   ├── WebControls       controls + data controls + validation controls
+│   └── HtmlControls      HTML controls
+├── WebForms/Compilation  AspxParser (AST) → PageGenerator (C#) → PageCompiler (Roslyn)
+└── WebForms/Hosting      WebFormsMiddleware + PageExecutor
+```
+
+The compilation pipeline mirrors classic ASP.NET: markup is parsed into an AST,
+a C# class is generated (`Construct` + `RenderBody` + template methods) together
+with a designer *partial class* (fields for controls with `ID`), and everything
+is compiled with Roslyn into an assembly loaded in a collectible
+`AssemblyLoadContext`, with a timestamp-invalidated cache.

@@ -1,0 +1,41 @@
+<%@ Master Language="C#" Codebehind="Site.master.cs" Inherits="WebFormsSite.SiteMaster" %>
+<!DOCTYPE html>
+<html>
+<head runat="server">
+    <meta charset="utf-8" />
+    <title runat="server"></title>
+    <style>
+        body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f5f6fa; }
+        .container { max-width: 860px; margin: 0 auto; background: #fff; padding: 24px 32px; min-height: 100vh; }
+        header.site { border-bottom: 2px solid #2c3e50; margin-bottom: 24px; padding-bottom: 12px; }
+        nav a { margin-right: 16px; color: #2c3e50; text-decoration: none; font-weight: 600; }
+        footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #ddd; color: #777; font-size: 12px; }
+        .field { margin: 8px 0; }
+        .error { color: #c0392b; }
+    </style>
+</head>
+<body>
+    <form id="form1" runat="server">
+        <div class="container">
+            <header class="site">
+                <h1><asp:Label ID="SiteTitle" runat="server" Text="WebForms Sample" /></h1>
+                <nav>
+                    <a href="Default.aspx">Home</a>
+                    <a href="Data.aspx">Data</a>
+                    <a href="Valid.aspx">Validation</a>
+                    <a href="About.aspx">About</a>
+                </nav>
+            </header>
+
+            <asp:ContentPlaceHolder ID="MainContent" runat="server">
+                <p>Master page default content.</p>
+            </asp:ContentPlaceHolder>
+
+            <footer>
+                Page processed at <%= DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss") %>
+                &mdash; <asp:Label ID="RequestCount" runat="server" />
+            </footer>
+        </div>
+    </form>
+</body>
+</html>

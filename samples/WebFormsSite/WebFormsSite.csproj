@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WebFormsSite</RootNamespace>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\WebForms.Core\WebForms.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Codebehind files are compiled at runtime by the WebForms framework. -->
+  <ItemGroup>
+    <Compile Remove="**\*.aspx.cs" />
+    <Compile Remove="**\*.master.cs" />
+    <Content Include="**\*.aspx" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.master" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.aspx.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.master.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="web.config" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

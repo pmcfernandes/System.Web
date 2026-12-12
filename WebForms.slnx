@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/WebFormsSite/WebFormsSite.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/WebForms.Core/WebForms.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WebForms.Core.Tests/WebForms.Core.Tests.csproj" />
+  </Folder>
+</Solution>
