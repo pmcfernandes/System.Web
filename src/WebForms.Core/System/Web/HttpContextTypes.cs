@@ -137,6 +137,23 @@ public sealed class HttpRequest
     }
 }
 
+/// <summary>Response cache policy (subset of <c>System.Web.HttpCachePolicy</c>).</summary>
+public enum HttpCacheability { Public, Private, NoCache, Server, ServerAndNoCache, PrivateAndNoCache }
+
+public sealed class HttpCachePolicy
+{
+    internal bool NoStore { get; private set; }
+    internal TimeSpan? MaxAge { get; private set; }
+    internal DateTime? Expires { get; private set; }
+    internal string Cacheability { get; private set; }
+
+    public void SetNoStore() => NoStore = true;
+    public void SetMaxAge(TimeSpan maxAge) => MaxAge = maxAge;
+    public void SetExpires(DateTime expires) => Expires = expires;
+    public void SetCacheability(HttpCacheability cacheability) =>
+        Cacheability = cacheability.ToString().ToLowerInvariant();
+}
+
 /// <summary>Provides access to the outgoing HTTP response. Mirrors <c>System.Web.HttpResponse</c>.</summary>
 public sealed class HttpResponse
 {
@@ -146,6 +163,8 @@ public sealed class HttpResponse
     internal HttpResponse(CoreHttp.HttpResponse response) => _response = response;
 
     internal StringBuilder Buffer => _buffer;
+
+    public HttpCachePolicy Cache { get; } = new();
 
     public string ContentType { get; set; } = "text/html; charset=utf-8";
     public int StatusCode { get; set; } = 200;

@@ -788,6 +788,519 @@ public class EndToEndTests : IDisposable
         Assert.Contains("A:2", html3);
     }
 
+    [Fact]
+    public void GridView_edits_and_deletes_rows()
+    {
+        var physical = WritePage("Edit.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Edit.aspx.cs" Inherits="MyApp.EditPage" %>
+            <form id="form1" runat="server">
+              <asp:GridView ID="Grid1" runat="server" AutoGenerateColumns="false" DataKeyNames="Id"
+                  OnRowUpdating="Grid1_Updating">
+                <Columns>
+                  <asp:BoundField HeaderText="Name" DataField="Name" />
+                  <asp:CommandField ShowEditButton="true" ShowDeleteButton="true" />
+                </Columns>
+              </asp:GridView>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public class Item { public int Id { get; set; } public string Name { get; set; } }
+
+                public partial class EditPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        if (!IsPostBack)
+                        {
+                            Grid1.DataSource = new List<Item>
+                            {
+                                new Item { Id = 1, Name = "Alpha" },
+                                new Item { Id = 2, Name = "Bravo" },
+                                new Item { Id = 3, Name = "Charlie" },
+                            };
+                            Grid1.DataBind();
+                        }
+                    }
+
+                    protected void Grid1_Updating(object source, GridViewUpdateEventArgs e)
+                    {
+                        Info.Text = "updating:" + e.RowIndex + ":key" + e.Keys["Id"];
+                    }
+                }
+            }
+            """);
+
+        string MatchLink(string html, string text) =>
+            Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains(">Alpha<", html1);
+        Assert.Contains(">Bravo<", html1);
+        Assert.Contains(">Charlie<", html1);
+
+        // 1. Click "edit" on the second row (Bravo).
+        var editTargets = Regex.Matches(Unescape(html1),
+            @"__doPostBack\('([^']*)',''\)[^>]*>\s*edit\s*</a>").Select(m => m.Groups[1].Value).ToList();
+        Assert.True(editTargets.Count >= 2);
+
+        var (html2, _, _) = Execute(physical, BuildPostBack(html1, editTargets[1]), "POST");
+        Assert.Contains("value=\"Bravo\"", html2);
+        Assert.Contains("update", html2);
+        Assert.Contains("cancel", html2);
+
+        // 2. Change the text box value and click "update".
+        var textBoxName = Regex.Match(html2,
+            "name=\"([^\"]*)\"[^>]*value=\"Bravo\"").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(textBoxName));
+
+        var updateForm = BuildPostBack(html2, MatchLink(html2, "update"));
+        updateForm[textBoxName] = "Bravo2";
+        var (html3, _, _) = Execute(physical, updateForm, "POST");
+
+        Assert.Contains(">Bravo2<", html3);
+        Assert.Contains("updating:1:key2", html3);
+        Assert.DoesNotContain(">Bravo<", html3);
+
+        // 3. Click "delete" on the first row (Alpha).
+        var (html4, _, _) = Execute(physical, BuildPostBack(html3, MatchLink(html3, "delete")), "POST");
+        Assert.DoesNotContain(">Alpha<", html4);
+        Assert.Contains(">Bravo2<", html4);
+        Assert.Contains(">Charlie<", html4);
+    }
+
+    [Fact]
+    public void FormView_edits_inserts_and_deletes()
+    {
+        var physical = WritePage("Fv.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Fv.aspx.cs" Inherits="MyApp.FvPage" %>
+            <form id="form1" runat="server">
+              <asp:FormView ID="FV1" runat="server" DataKeyNames="Id" AllowPaging="true"
+                  OnItemUpdating="FV1_Updating" OnItemInserted="FV1_Inserted">
+                <ItemTemplate>
+                  <span><%# Eval("Name") %></span>
+                  <asp:LinkButton ID="Edit" runat="server" Text="edit" CommandName="Edit" />
+                  <asp:LinkButton ID="Delete" runat="server" Text="delete" CommandName="Delete" />
+                  <asp:LinkButton ID="New" runat="server" Text="new" CommandName="New" />
+                </ItemTemplate>
+                <EditItemTemplate>
+                  <asp:TextBox ID="NameBox" runat="server" Text='<%# Bind("Name") %>' />
+                  <asp:LinkButton ID="Update" runat="server" Text="update" CommandName="Update" />
+                  <asp:LinkButton ID="Cancel" runat="server" Text="cancel" CommandName="Cancel" />
+                </EditItemTemplate>
+                <InsertItemTemplate>
+                  <asp:TextBox ID="NewNameBox" runat="server" Text='<%# Bind("Name") %>' />
+                  <asp:LinkButton ID="Insert" runat="server" Text="insert" CommandName="Insert" />
+                  <asp:LinkButton ID="Cancel2" runat="server" Text="cancel" CommandName="Cancel" />
+                </InsertItemTemplate>
+              </asp:FormView>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public class Item { public int Id { get; set; } public string Name { get; set; } }
+
+                public partial class FvPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        if (!IsPostBack)
+                        {
+                            FV1.DataSource = new List<Item>
+                            {
+                                new Item { Id = 1, Name = "Alpha" },
+                                new Item { Id = 2, Name = "Bravo" },
+                            };
+                            FV1.DataBind();
+                        }
+                    }
+
+                    protected void FV1_Updating(object source, FormViewUpdateEventArgs e)
+                    {
+                        Info.Text = "updating:key" + e.Keys["Id"];
+                    }
+
+                    protected void FV1_Inserted(object source, EventArgs e)
+                    {
+                        Info.Text = "inserted";
+                    }
+                }
+            }
+            """);
+
+        string MatchLink(string html, string text) =>
+            Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("Alpha", html1);
+
+        // 1. Edit → update the name.
+        var (html2, _, _) = Execute(physical, BuildPostBack(html1, MatchLink(html1, "edit")), "POST");
+        Assert.Contains("value=\"Alpha\"", html2);
+
+        var textBox = Regex.Match(html2, "name=\"([^\"]*)\"[^>]*value=\"Alpha\"").Groups[1].Value;
+        var updateForm = BuildPostBack(html2, MatchLink(html2, "update"));
+        updateForm[textBox] = "AlphaX";
+
+        var (html3, _, _) = Execute(physical, updateForm, "POST");
+        Assert.Contains("AlphaX", html3);
+        Assert.Contains("updating:key1", html3);
+
+        // 2. New → insert a record (goes to the end: page 3).
+        var (html4, _, _) = Execute(physical, BuildPostBack(html3, MatchLink(html3, "new")), "POST");
+        var newBox = Regex.Match(html4, "name=\"([^\"]*NewNameBox)\"").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(newBox));
+        var insertForm = BuildPostBack(html4, MatchLink(html4, "insert"));
+        insertForm[newBox] = "Delta";
+
+        var (html5, _, _) = Execute(physical, insertForm, "POST");
+        Assert.Contains("inserted", html5);
+
+        var (html6, _, _) = Execute(physical,
+            BuildPostBack(html5, MatchLink(html5, "3")), "POST");
+        Assert.Contains("Delta", html6);
+
+        // 3. Delete Delta again.
+        var (html7, _, _) = Execute(physical, BuildPostBack(html6, MatchLink(html6, "delete")), "POST");
+        Assert.DoesNotContain("Delta", html7);
+    }
+
+    [Fact]
+    public void DetailsView_edits_and_pages_records()
+    {
+        var physical = WritePage("Dv.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Dv.aspx.cs" Inherits="MyApp.DvPage" %>
+            <form id="form1" runat="server">
+              <asp:DetailsView ID="DV1" runat="server" AutoGenerateRows="true" DataKeyNames="Id"
+                  AutoGenerateEditButton="true" AllowPaging="true" OnItemUpdated="DV1_Updated" />
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Collections.Generic;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public class Item { public int Id { get; set; } public string Name { get; set; } }
+
+                public partial class DvPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        if (!IsPostBack)
+                        {
+                            DV1.DataSource = new List<Item>
+                            {
+                                new Item { Id = 1, Name = "Alpha" },
+                                new Item { Id = 2, Name = "Bravo" },
+                            };
+                            DV1.DataBind();
+                        }
+                    }
+
+                    protected void DV1_Updated(object source, EventArgs e)
+                    {
+                        Info.Text = "updated";
+                    }
+                }
+            }
+            """);
+
+        string MatchLink(string html, string text) =>
+            Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("Alpha", html1);
+        Assert.Contains(">Name<", html1);
+
+        // Edit the first record.
+        var (html2, _, _) = Execute(physical, BuildPostBack(html1, MatchLink(html1, "edit")), "POST");
+        var textBox = Regex.Match(html2, "name=\"([^\"]*)\"[^>]*value=\"Alpha\"").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(textBox));
+
+        var updateForm = BuildPostBack(html2, MatchLink(html2, "update"));
+        updateForm[textBox] = "Alpha2";
+        var (html3, _, _) = Execute(physical, updateForm, "POST");
+        Assert.Contains("Alpha2", html3);
+        Assert.Contains("updated", html3);
+
+        // Page to the second record.
+        var (html4, _, _) = Execute(physical, BuildPostBack(html3, MatchLink(html3, "2")), "POST");
+        Assert.Contains("Bravo", html4);
+    }
+
+    [Fact]
+    public void Wizard_navigates_between_steps()
+    {
+        var physical = WritePage("Wz.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Wz.aspx.cs" Inherits="MyApp.WzPage" %>
+            <form id="form1" runat="server">
+              <asp:Wizard ID="W1" runat="server" OnFinishButtonClick="W1_Finish">
+                <asp:WizardStep ID="S1" runat="server" Title="Step one">
+                  <asp:TextBox ID="Box1" runat="server" />
+                </asp:WizardStep>
+                <asp:WizardStep ID="S2" runat="server" Title="Step two">
+                  <asp:Label ID="L2" runat="server" Text="second-step" />
+                </asp:WizardStep>
+                <asp:WizardStep ID="S3" runat="server" Title="Step three" StepType="Finish">
+                  <asp:Label ID="L3" runat="server" Text="third-step" />
+                </asp:WizardStep>
+              </asp:Wizard>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class WzPage : Page
+                {
+                    protected void W1_Finish(object source, WizardNavigationEventArgs e)
+                    {
+                        Info.Text = "finished";
+                    }
+                }
+            }
+            """);
+
+        // Step 1.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("Step one", html1);
+        Assert.DoesNotContain("second-step", html1);
+
+        // Next → step 2 (the wizard posts its own ID with the command argument).
+        var wizardTarget = Regex.Match(Unescape(html1), @"__doPostBack\('([^']*)','Next'\)").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(wizardTarget));
+
+        var next1 = BuildPostBack(html1, wizardTarget);
+        next1["__EVENTARGUMENT"] = "Next";
+        var (html2, _, _) = Execute(physical, next1, "POST");
+        Assert.Contains("second-step", html2);
+        Assert.Contains("Step two", html2);
+        Assert.DoesNotContain("third-step", html2);
+
+        // Next → step 3 (finish step).
+        var next2 = BuildPostBack(html2, wizardTarget);
+        next2["__EVENTARGUMENT"] = "Next";
+        var (html3, _, _) = Execute(physical, next2, "POST");
+        Assert.Contains("third-step", html3);
+
+        // Previous → back to step 2 (data in step 1 survives in view state).
+        var prev = BuildPostBack(html3, wizardTarget);
+        prev["__EVENTARGUMENT"] = "Previous";
+        var (html4, _, _) = Execute(physical, prev, "POST");
+        Assert.Contains("second-step", html4);
+
+        // Forward again and finish.
+        var next3 = BuildPostBack(html4, wizardTarget);
+        next3["__EVENTARGUMENT"] = "Next";
+        var (html5, _, _) = Execute(physical, next3, "POST");
+        var finish = BuildPostBack(html5, wizardTarget);
+        finish["__EVENTARGUMENT"] = "Finish";
+        var (html6, _, _) = Execute(physical, finish, "POST");
+        Assert.Contains("finished", html6);
+    }
+
+    [Fact]
+    public async Task Output_cache_serves_cached_renders()
+    {
+        var counterKey = "outcache-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(_siteRoot, "Cached.aspx"),
+            $"""
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Cached.aspx.cs" Inherits="MyApp.CachedPage" %>
+            <%@ OutputCache Duration="60" VaryByParam="none" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Hits" runat="server" />
+            </form>
+            """);
+        File.WriteAllText(Path.Combine(_siteRoot, "Cached.aspx.cs"),
+            $$"""
+            using System;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public partial class CachedPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        var count = (Application["{{counterKey}}"] as int? ?? 0) + 1;
+                        Application["{{counterKey}}"] = count;
+                        Hits.Text = "hits:" + count;
+                    }
+                }
+            }
+            """);
+
+        var (firstHtml, firstCache) = await ExecuteViaHost("/Cached.aspx");
+        Assert.Contains("hits:1", firstHtml);
+        Assert.NotEqual("hit", firstCache);
+
+        // Second request within the cache duration: served from the cache and
+        // the page does not execute again.
+        var (secondHtml, secondCache) = await ExecuteViaHost("/Cached.aspx");
+        Assert.Equal("hit", secondCache);
+        Assert.Contains("hits:1", secondHtml);
+    }
+
+    [Fact]
+    public void Culture_and_trace_directives_work()
+    {
+        var physical = WritePage("Tr.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Tr.aspx.cs"
+                Inherits="MyApp.TrPage" Culture="pt-PT" UICulture="en-US" Trace="true" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Globalization;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public partial class TrPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        Trace.Write("lifecycle", "trace-message");
+                        Info.Text = CultureInfo.CurrentCulture.Name + "/" + CultureInfo.CurrentUICulture.Name;
+                    }
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        Assert.Contains("pt-PT/en-US", html);
+        Assert.Contains("Trace Information", html);
+        Assert.Contains("trace-message", html);
+        Assert.Contains("Control Tree", html);
+        Assert.Contains("PreRender", html);
+    }
+
+    [Fact]
+    public void UpdatePanel_renders_partial_async_responses()
+    {
+        var physical = WritePage("Ajax.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Ajax.aspx.cs" Inherits="MyApp.AjaxPage" %>
+            <form id="form1" runat="server">
+              <asp:ScriptManager ID="sm" runat="server" />
+              <asp:UpdatePanel ID="up1" runat="server">
+                <ContentTemplate>
+                  <asp:Label ID="L1" runat="server" Text="Count: 0" />
+                  <asp:Button ID="B1" runat="server" Text="+" OnClick="B1_Click" />
+                </ContentTemplate>
+              </asp:UpdatePanel>
+            </form>
+            """,
+            """
+            using System;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public partial class AjaxPage : Page
+                {
+                    private int Count
+                    {
+                        get => ViewState["C"] as int? ?? 0;
+                        set => ViewState["C"] = value;
+                    }
+
+                    protected void B1_Click(object sender, EventArgs e)
+                    {
+                        Count++;
+                    }
+
+                    protected override void OnPreRender(EventArgs e)
+                    {
+                        base.OnPreRender(e);
+                        L1.Text = "Count: " + Count;
+                    }
+                }
+            }
+            """);
+
+        // The ScriptManager client script must be present.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("__wfAsyncInstalled", html1);
+        Assert.Contains("Count: 0", html1);
+
+        // Async post-back: the payload contains only the updated panel.
+        var target = ExtractPostBackTarget(html1);
+        var asyncForm = BuildPostBack(html1, target);
+        asyncForm["__ASYNCPOST"] = "true";
+
+        var (html2, page, _) = Execute(physical, asyncForm, "POST");
+        Assert.StartsWith("{", html2);
+
+        string payloadViewState;
+        string payloadEventValidation;
+        using (var doc = System.Text.Json.JsonDocument.Parse(html2))
+        {
+            var panels = doc.RootElement.GetProperty("panels");
+            var updated = "";
+            foreach (var property in panels.EnumerateObject())
+                updated += property.Value.GetString();
+            Assert.Contains("Count: 1", updated);
+
+            payloadViewState = doc.RootElement.GetProperty("viewState").GetString();
+            payloadEventValidation = doc.RootElement.GetProperty("eventValidation").GetString();
+            Assert.False(string.IsNullOrEmpty(payloadViewState));
+        }
+
+        // A regular post-back still works and keeps the count (state from the
+        // async payload round-trips).
+        var form3 = BuildPostBack(html1, target);
+        form3["__VIEWSTATE"] = payloadViewState;
+        form3["__EVENTVALIDATION"] = payloadEventValidation;
+        var (html3, _, _) = Execute(physical, form3, "POST");
+        Assert.Contains("Count: 2", html3);
+    }
+
+    /// <summary>Executes a page through the host pipeline (middleware-level features).</summary>
+    private async Task<(string Html, string CacheHeader)> ExecuteViaHost(string virtualPath)
+    {
+        PageCompiler.Configure(_siteRoot);
+        var core = new DefaultHttpContext();
+        core.Request.Method = "GET";
+        core.Request.Path = virtualPath;
+        core.Response.Body = new MemoryStream();
+
+        await WebForms.Hosting.PageExecutor.ExecuteAsync(core, _siteRoot, virtualPath);
+
+        core.Response.Body.Position = 0;
+        var html = await new StreamReader(core.Response.Body).ReadToEndAsync();
+        return (html, core.Response.Headers["X-WebForms-Cache"].ToString());
+    }
+
     private string WritePage(string name, string markup, string codebehind)
     {
         var physical = Path.Combine(_siteRoot, name);

@@ -146,6 +146,72 @@ $r12 = Post-Html "/Controls.aspx" $fields
 $d12 = [System.Net.WebUtility]::HtmlDecode($r12.Html)
 Check "user control custom event (CardSelected)" ($d12 -match "Card1 was selected")
 
+Write-Output "== GET /Edit.aspx (GridView editing + FormView) =="
+$r13 = Get-Html "/Edit.aspx"
+$d13 = [System.Net.WebUtility]::HtmlDecode($r13.Html)
+Check "HTTP 200" ($r13.Code -eq "200")
+Check "grid with edit links" ($d13 -match "Keyboard" -and $d13 -match "edit")
+Check "FormView insert form" ($d13 -match "add product")
+
+Write-Output "== POST /Edit.aspx (edit + update + insert) =="
+$dec13 = [System.Net.WebUtility]::HtmlDecode($r13.Html)
+$editTarget = [regex]::Match($dec13, "__doPostBack\('([^']*)',''\)[^>]*>\s*edit\s*</a>").Groups[1].Value
+$fields = Get-PostBackFields $r13.Html
+$fields["__EVENTTARGET"] = $editTarget
+$fields["__EVENTARGUMENT"] = ""
+$r14 = Post-Html "/Edit.aspx" $fields
+$d14 = [System.Net.WebUtility]::HtmlDecode($r14.Html)
+Check "row enters edit mode" ($d14 -match "update" -and $d14 -match 'value="Keyboard"')
+
+$textBox = [regex]::Match($r14.Html, 'name="([^"]*)"[^>]*value="Keyboard"').Groups[1].Value
+$dec14 = [System.Net.WebUtility]::HtmlDecode($r14.Html)
+$updateTarget = [regex]::Match($dec14, "__doPostBack\('([^']*)',''\)[^>]*>\s*update\s*</a>").Groups[1].Value
+$fields = Get-PostBackFields $r14.Html
+$fields["__EVENTTARGET"] = $updateTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields[$textBox] = "Keyboard Pro"
+$r15 = Post-Html "/Edit.aspx" $fields
+$d15 = [System.Net.WebUtility]::HtmlDecode($r15.Html)
+Check "row updated (RowUpdated event)" ($d15 -match "Keyboard Pro" -and $d15 -match "Updated row 1")
+
+$nameBox = [regex]::Match($r15.Html, 'name="([^"]*NewName)"').Groups[1].Value
+$priceBox = [regex]::Match($r15.Html, 'name="([^"]*NewPrice)"').Groups[1].Value
+$dec15 = [System.Net.WebUtility]::HtmlDecode($r15.Html)
+$insertTarget = [regex]::Match($dec15, "__doPostBack\('([^']*)',''\)[^>]*>\s*add product\s*</a>").Groups[1].Value
+$fields = Get-PostBackFields $r15.Html
+$fields["__EVENTTARGET"] = $insertTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields[$nameBox] = "Webcam"
+$fields[$priceBox] = "79.90"
+$r16 = Post-Html "/Edit.aspx" $fields
+Check "FormView insert (Bind two-way)" ([System.Net.WebUtility]::HtmlDecode($r16.Html) -match "Product inserted")
+
+Write-Output "== GET /Ajax.aspx (UpdatePanel + Wizard + Trace) =="
+$r17 = Get-Html "/Ajax.aspx"
+Check "HTTP 200" ($r17.Code -eq "200")
+Check "async script + panel" ($r17.Html -match "__wfAsyncInstalled" -and $r17.Html -match "Count: 0")
+Check "trace report rendered" ($r17.Html -match "Trace Information")
+
+Write-Output "== POST /Ajax.aspx (async partial update) =="
+$dec17 = [System.Net.WebUtility]::HtmlDecode($r17.Html)
+$incTarget = [regex]::Match($dec17, "__doPostBack\('([^']*Inc)',''\)").Groups[1].Value
+$fields = Get-PostBackFields $r17.Html
+$fields["__EVENTTARGET"] = $incTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields["__ASYNCPOST"] = "true"
+$r18 = Post-Html "/Ajax.aspx" $fields
+Check "async JSON payload" ($r18.Html.Trim().StartsWith("{"))
+Check "panel updated without full page" ($r18.Html -match "Count: 1")
+
+Write-Output "== POST /Ajax.aspx (wizard navigation) =="
+$wizardTarget = [regex]::Match($dec17, "__doPostBack\('([^']*)','Next'\)").Groups[1].Value
+$fields = Get-PostBackFields $r17.Html
+$fields["__EVENTTARGET"] = $wizardTarget
+$fields["__EVENTARGUMENT"] = "Next"
+$r19 = Post-Html "/Ajax.aspx" $fields
+$d19 = [System.Net.WebUtility]::HtmlDecode($r19.Html)
+Check "wizard advanced to step 2" ($d19 -match "Confirm" -and $d19 -match "Hello,")
+
 Write-Output "== GET / (default document) =="
 $r9 = Get-Html "/"
 Check "Default.aspx served at /" ($r9.Code -eq "200" -and $r9.Html -match "Greet")

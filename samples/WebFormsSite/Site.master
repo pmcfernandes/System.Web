@@ -22,7 +22,9 @@
                 <nav>
                     <a href="Default.aspx">Home</a>
                     <a href="Data.aspx">Data</a>
+                    <a href="Edit.aspx">Editing</a>
                     <a href="Controls.aspx">Controls</a>
+                    <a href="Ajax.aspx">AJAX</a>
                     <a href="Valid.aspx">Validation</a>
                     <a href="About.aspx">About</a>
                 </nav>

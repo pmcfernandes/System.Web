@@ -45,6 +45,76 @@ public class GridViewSortEventArgs : EventArgs
 public delegate void GridViewPageEventHandler(object source, GridViewPageEventArgs e);
 public delegate void GridViewSortEventHandler(object source, GridViewSortEventArgs e);
 
+// ------------------------------------------------------------------
+// Editing
+// ------------------------------------------------------------------
+
+public class GridViewEditEventArgs : EventArgs
+{
+    public GridViewEditEventArgs(int newEditIndex) => NewEditIndex = newEditIndex;
+    public int NewEditIndex { get; }
+    public bool Cancel { get; set; }
+}
+
+public class GridViewCancelEditEventArgs : EventArgs
+{
+    public GridViewCancelEditEventArgs(int rowIndex) => RowIndex = rowIndex;
+    public int RowIndex { get; }
+    public bool Cancel { get; set; }
+}
+
+public class GridViewUpdateEventArgs : EventArgs
+{
+    public int RowIndex { get; set; }
+    public GridViewRow Row { get; set; }
+    public IDictionary<string, object> Keys { get; } = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public IDictionary<string, object> OldValues { get; } = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public IDictionary<string, object> NewValues { get; } = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public bool Cancel { get; set; }
+}
+
+public class GridViewDeleteEventArgs : EventArgs
+{
+    public int RowIndex { get; set; }
+    public GridViewRow Row { get; set; }
+    public IDictionary<string, object> Keys { get; } = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public bool Cancel { get; set; }
+}
+
+public class GridViewUpdatedEventArgs : EventArgs
+{
+    public int RowIndex { get; set; }
+    public Exception Exception { get; set; }
+    public bool ExceptionHandled { get; set; }
+}
+
+public class GridViewDeletedEventArgs : EventArgs
+{
+    public int RowIndex { get; set; }
+    public Exception Exception { get; set; }
+    public bool ExceptionHandled { get; set; }
+}
+
+public delegate void GridViewEditEventHandler(object source, GridViewEditEventArgs e);
+public delegate void GridViewCancelEditEventHandler(object source, GridViewCancelEditEventArgs e);
+public delegate void GridViewUpdateEventHandler(object source, GridViewUpdateEventArgs e);
+public delegate void GridViewDeleteEventHandler(object source, GridViewDeleteEventArgs e);
+public delegate void GridViewUpdatedEventHandler(object source, GridViewUpdatedEventArgs e);
+public delegate void GridViewDeletedEventHandler(object source, GridViewDeletedEventArgs e);
+
+/// <summary>The key values of one data row (DataKeyNames).</summary>
+public class DataKey
+{
+    public DataKey(object value, Dictionary<string, object> values)
+    {
+        Value = value;
+        Values = values;
+    }
+
+    public object Value { get; }
+    public Dictionary<string, object> Values { get; }
+}
+
 /// <summary>A table cell. Mirrors <c>System.Web.UI.WebControls.TableCell</c>.</summary>
 public class TableCell : WebControl, INamingContainer, IDataItemContainer
 {
@@ -112,6 +182,10 @@ public abstract class DataControlField
 
     public abstract void InitializeDataCell(TableCell cell, GridViewRow row);
 
+    /// <summary>Initializes the cell of a row being edited.</summary>
+    public virtual void InitializeEditDataCell(TableCell cell, GridViewRow row) =>
+        InitializeDataCell(cell, row);
+
     public virtual void InitializeFooterCell(TableCell cell) => cell.Text = FooterText ?? "";
 }
 
@@ -140,6 +214,14 @@ public class BoundField : DataControlField
 
         if (HtmlEncode) cell.Text = text ?? "";
         else cell.Controls.Add(new Literal { Text = text ?? "" });
+    }
+
+    public override void InitializeEditDataCell(TableCell cell, GridViewRow row)
+    {
+        var value = DataBinder.Eval(row.DataItem, DataField);
+        var textBox = new TextBox { Text = Convert.ToString(value) ?? "" };
+        textBox.RegisterBindingField("Text", DataField ?? "");
+        cell.Controls.Add(textBox);
     }
 }
 
@@ -177,6 +259,9 @@ public class TemplateField : DataControlField
     public override void InitializeDataCell(TableCell cell, GridViewRow row) =>
         ItemTemplate?.InstantiateIn(cell);
 
+    public override void InitializeEditDataCell(TableCell cell, GridViewRow row) =>
+        (EditItemTemplate ?? ItemTemplate)?.InstantiateIn(cell);
+
     public override void InitializeFooterCell(TableCell cell)
     {
         if (FooterTemplate != null) FooterTemplate.InstantiateIn(cell);
@@ -200,6 +285,39 @@ public class ButtonField : DataControlField
             CausesValidation = false,
         };
         cell.Controls.Add(button);
+    }
+}
+
+/// <summary>Renders Edit/Delete/Select (and Update/Cancel while editing) links. Mirrors <c>CommandField</c>.</summary>
+public class CommandField : DataControlField
+{
+    public bool ShowEditButton { get; set; }
+    public bool ShowDeleteButton { get; set; }
+    public bool ShowSelectButton { get; set; }
+    public bool ShowCancelButton { get; set; } = true;
+
+    public override void InitializeDataCell(TableCell cell, GridViewRow row)
+    {
+        if (ShowEditButton) AddLink(cell, "Edit", "edit");
+        if (ShowDeleteButton) AddLink(cell, "Delete", "delete");
+        if (ShowSelectButton) AddLink(cell, "Select", "select");
+    }
+
+    public override void InitializeEditDataCell(TableCell cell, GridViewRow row)
+    {
+        AddLink(cell, "Update", "update");
+        if (ShowCancelButton) AddLink(cell, "Cancel", "cancel");
+    }
+
+    private static void AddLink(TableCell cell, string commandName, string text)
+    {
+        cell.Controls.Add(new LinkButton
+        {
+            Text = text,
+            CommandName = commandName,
+            CausesValidation = false,
+        });
+        cell.Controls.Add(new Literal { Text = "&nbsp;" });
     }
 }
 
@@ -230,6 +348,7 @@ public class HyperLinkField : DataControlField
 public class GridView : WebControl, INamingContainer
 {
     private readonly List<GridViewRow> _rows = new();
+    private readonly List<DataKey> _dataKeys = new();
     private List<object> _materialized;
 
     public object DataSource { get; set; }
@@ -289,6 +408,35 @@ public class GridView : WebControl, INamingContainer
         set => ViewState["SortDirection"] = value;
     }
 
+    // ------------------------------------------------------------------
+    // Editing
+    // ------------------------------------------------------------------
+
+    /// <summary>Index of the row being edited (-1 when none).</summary>
+    public int EditIndex
+    {
+        get => ViewState["EditIndex"] is int i ? i : -1;
+        set => ViewState["EditIndex"] = value;
+    }
+
+    /// <summary>Key fields of the data items (e.g. "Id" or "Id,Name").</summary>
+    public string[] DataKeyNames
+    {
+        get => ((string)ViewState["DataKeyNames"])?
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        set => ViewState["DataKeyNames"] = value == null ? null : string.Join(",", value);
+    }
+
+    /// <summary>When true, an Edit/Delete command column is rendered automatically.</summary>
+    public bool AutoGenerateEditButton
+    {
+        get => ViewState["AutoGenerateEditButton"] is bool b && b;
+        set => ViewState["AutoGenerateEditButton"] = value;
+    }
+
+    /// <summary>Key values of each data row.</summary>
+    public IReadOnlyList<DataKey> DataKeys => _dataKeys;
+
     public bool AutoGenerateColumns
     {
         get => ViewState["AutoGenerateColumns"] is not bool b || b;
@@ -320,6 +468,12 @@ public class GridView : WebControl, INamingContainer
     public event GridViewPageEventHandler PageIndexChanged;
     public event GridViewSortEventHandler Sorting;
     public event GridViewSortEventHandler Sorted;
+    public event GridViewEditEventHandler RowEditing;
+    public event GridViewCancelEditEventHandler RowCancelingEdit;
+    public event GridViewUpdateEventHandler RowUpdating;
+    public event GridViewUpdatedEventHandler RowUpdated;
+    public event GridViewDeleteEventHandler RowDeleting;
+    public event GridViewDeletedEventHandler RowDeleted;
 
     protected override string TagName => "table";
 
@@ -355,12 +509,29 @@ public class GridView : WebControl, INamingContainer
         Controls.Clear();
         _rows.Clear();
 
+        // Data keys are indexed by the global data index.
+        _dataKeys.Clear();
+        var keyNames = DataKeyNames;
+        if (keyNames is { Length: > 0 })
+        {
+            foreach (var item in _materialized ?? new List<object>())
+            {
+                var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in keyNames)
+                    values[name] = item == null ? null : DataBinder.GetPropertyValue(item, name);
+                _dataKeys.Add(new DataKey(values.TryGetValue(keyNames[0], out var first) ? first : null, values));
+            }
+        }
+
         rows = SortRows(rows);
         rows = PageRows(rows);
 
         var fields = Columns.Count > 0
             ? Columns.ToList()
             : AutoGenerateColumns ? AutoGenerateFields(rows) : new List<DataControlField>();
+
+        if (AutoGenerateEditButton)
+            fields.Add(new CommandField { ShowEditButton = true });
 
         if (ShowHeader)
         {
@@ -380,11 +551,14 @@ public class GridView : WebControl, INamingContainer
         for (var i = 0; i < rows.Count; i++)
         {
             var row = new GridViewRow(i, DataControlRowType.DataRow, rows[i]);
+            var isEditing = i == EditIndex;
+
             foreach (var field in fields)
             {
                 if (!field.Visible) continue;
                 var cell = new TableCell { DataItem = rows[i], DisplayIndex = i };
-                field.InitializeDataCell(cell, row);
+                if (isEditing) field.InitializeEditDataCell(cell, row);
+                else field.InitializeDataCell(cell, row);
                 AddCell(row, cell);
             }
 
@@ -509,7 +683,45 @@ public class GridView : WebControl, INamingContainer
     {
         if (args is not CommandEventArgs commandArgs) return false;
 
-        if (string.Equals(commandArgs.CommandName, "Page", StringComparison.OrdinalIgnoreCase) &&
+        var command = commandArgs.CommandName ?? "";
+
+        if (string.Equals(command, "Edit", StringComparison.OrdinalIgnoreCase))
+        {
+            var editArgs = new GridViewEditEventArgs(FindRow(source as Control)?.RowIndex ?? -1);
+            RowEditing?.Invoke(this, editArgs);
+            if (!editArgs.Cancel)
+            {
+                EditIndex = editArgs.NewEditIndex;
+                DataBind();
+            }
+            return true;
+        }
+
+        if (string.Equals(command, "Cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            var cancelArgs = new GridViewCancelEditEventArgs(FindRow(source as Control)?.RowIndex ?? -1);
+            RowCancelingEdit?.Invoke(this, cancelArgs);
+            if (!cancelArgs.Cancel)
+            {
+                EditIndex = -1;
+                DataBind();
+            }
+            return true;
+        }
+
+        if (string.Equals(command, "Update", StringComparison.OrdinalIgnoreCase))
+        {
+            HandleUpdate(FindRow(source as Control));
+            return true;
+        }
+
+        if (string.Equals(command, "Delete", StringComparison.OrdinalIgnoreCase))
+        {
+            HandleDelete(FindRow(source as Control));
+            return true;
+        }
+
+        if (string.Equals(command, "Page", StringComparison.OrdinalIgnoreCase) &&
             int.TryParse(Convert.ToString(commandArgs.CommandArgument), out var newPageIndex))
         {
             var pageArgs = new GridViewPageEventArgs(newPageIndex);
@@ -551,6 +763,84 @@ public class GridView : WebControl, INamingContainer
 
         RowCommand?.Invoke(this, new GridViewCommandEventArgs(row, commandArgs));
         return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Editing pipeline
+    // ------------------------------------------------------------------
+
+    private void HandleUpdate(GridViewRow row)
+    {
+        var updateArgs = new GridViewUpdateEventArgs { RowIndex = row?.RowIndex ?? -1, Row = row };
+
+        if (row != null && row.RowIndex >= 0 && row.RowIndex < _dataKeys.Count)
+            foreach (var kv in _dataKeys[row.RowIndex].Values)
+                updateArgs.Keys[kv.Key] = kv.Value;
+
+        if (row != null)
+            foreach (var kv in Control.ExtractBoundValues(row))
+                updateArgs.NewValues[kv.Key] = kv.Value;
+
+        if (row?.DataItem != null)
+        {
+            foreach (var key in updateArgs.NewValues.Keys)
+            {
+                try { updateArgs.OldValues[key] = DataBinder.GetPropertyValue(row.DataItem, key); }
+                catch (HttpException) { updateArgs.OldValues[key] = null; }
+            }
+        }
+
+        RowUpdating?.Invoke(this, updateArgs);
+        if (updateArgs.Cancel) return;
+
+        var updatedArgs = new GridViewUpdatedEventArgs { RowIndex = updateArgs.RowIndex };
+        try
+        {
+            // Convenience for in-memory data sources: apply the new values to
+            // the data item (handlers can pre-process or use e.Cancel to take
+            // full control).
+            if (row?.DataItem != null)
+            {
+                foreach (var kv in updateArgs.NewValues)
+                {
+                    var property = row.DataItem.GetType().GetProperty(kv.Key,
+                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.IgnoreCase);
+                    if (property != null && property.CanWrite && kv.Value != null)
+                        property.SetValue(row.DataItem,
+                            ControlPropertySetter.ConvertValue(kv.Value, property.PropertyType, kv.Key));
+                }
+            }
+
+            EditIndex = -1;
+            DataBind();
+        }
+        catch (Exception ex)
+        {
+            updatedArgs.Exception = ex;
+        }
+
+        RowUpdated?.Invoke(this, updatedArgs);
+        if (updatedArgs.Exception != null && !updatedArgs.ExceptionHandled)
+            throw updatedArgs.Exception;
+    }
+
+    private void HandleDelete(GridViewRow row)
+    {
+        var deleteArgs = new GridViewDeleteEventArgs { RowIndex = row?.RowIndex ?? -1, Row = row };
+
+        if (row != null && row.RowIndex >= 0 && row.RowIndex < _dataKeys.Count)
+            foreach (var kv in _dataKeys[row.RowIndex].Values)
+                deleteArgs.Keys[kv.Key] = kv.Value;
+
+        RowDeleting?.Invoke(this, deleteArgs);
+        if (deleteArgs.Cancel) return;
+
+        if (row?.DataItem != null && _materialized != null)
+            _materialized.Remove(row.DataItem);
+
+        DataBind();
+        RowDeleted?.Invoke(this, new GridViewDeletedEventArgs { RowIndex = deleteArgs.RowIndex });
     }
 
     private GridViewRow FindRow(Control source)

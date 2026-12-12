@@ -125,7 +125,7 @@ Construct (builds the control tree)
 | Type | Controls |
 |---|---|
 | `System.Web.UI.WebControls` | `Label`, `TextBox`, `Button`, `LinkButton`, `CheckBox`, `RadioButton`, `DropDownList`, `ListBox`, `ListItem`, `HiddenField`, `Panel`, `PlaceHolder`, `HyperLink`, `Image`, `Literal`, `Content`, `ContentPlaceHolder` |
-| Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`) |
+| Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`, `CommandField`), `FormView`, `DetailsView`, `Wizard` |
 | Validation | `RequiredFieldValidator`, `CompareValidator`, `RangeValidator`, `RegularExpressionValidator`, `ValidationSummary` |
 | `System.Web.UI.HtmlControls` | `HtmlForm`, `HtmlGenericControl`, `HtmlAnchor`, `HtmlImage`, `HtmlInputText`, `HtmlInputPassword`, `HtmlInputHidden`, `HtmlInputSubmit`, `HtmlInputButton`, `HtmlInputReset`, `HtmlInputCheckBox`, `HtmlTitle` |
 
@@ -207,6 +207,48 @@ public partial class Global : HttpApplication
   (`PageIndexChanging`/`PageIndexChanged`, `Sorting`/`Sorted` events).
 - Sorting works in memory over the bound data; the rows are kept in view state.
 
+### Data editing
+
+- **GridView**: `DataKeyNames`, `AutoGenerateEditButton` or
+  `<asp:CommandField ShowEditButton="true" ShowDeleteButton="true" />`,
+  `EditItemTemplate`, `EditIndex` and the classic events
+  (`RowEditing`, `RowUpdating`, `RowUpdated`, `RowCancelingEdit`, `RowDeleting`,
+  `RowDeleted`) with `e.Keys`/`e.OldValues`/`e.NewValues` and `e.Cancel`.
+- **FormView** and **DetailsView**: single-record editing with
+  `ItemTemplate`/`EditItemTemplate`/`InsertItemTemplate`, `CurrentMode`,
+  paging and `ItemUpdating/Inserting/Deleting` events.
+- **Wizard**: `WizardStep` children, `ActiveStepIndex`, `NextButtonClick` /
+  `PreviousButtonClick` / `FinishButtonClick`.
+- Two-way binding: `Text='<%# Bind("Name") %>'` feeds `e.NewValues` during
+  updates/inserts. For in-memory data sources the new values are applied to the
+  data item automatically (use `e.Cancel` to take full control).
+
+### AJAX (UpdatePanel + ScriptManager)
+
+```aspx
+<asp:ScriptManager ID="sm" runat="server" />
+<asp:UpdatePanel ID="Panel1" runat="server">
+  <ContentTemplate>
+    <asp:Button ID="B1" runat="server" Text="+" OnClick="B1_Click" />
+  </ContentTemplate>
+</asp:UpdatePanel>
+```
+
+With a `ScriptManager` on the page, post-backs become async: only the panels
+that need updating are re-rendered (JSON payload replacing the panel HTML and
+round-tripping `__VIEWSTATE`). `UpdateMode="Conditional"` +
+`ChildrenAsTriggers="false"` with `Update()` gives manual control.
+
+### Output cache, culture and trace
+
+- `<%@ OutputCache Duration="60" VaryByParam="none" %>` caches the rendered
+  page on the server (also `*` or a `;`-separated parameter list);
+  `Response.Cache.SetNoStore()/SetMaxAge()/SetExpires()` for cache headers.
+- `<%@ Page Culture="pt-PT" UICulture="en-US" %>` sets the request cultures
+  (plus `Localize` for unencoded localized text).
+- `<%@ Page Trace="true" %>` appends a trace report (timings per lifecycle
+  phase, `Trace.Write/Warn` messages and the control tree) to the page output.
+
 ### Validation groups
 
 `ValidationGroup` on validators, `ValidationSummary` and buttons/links
@@ -239,9 +281,12 @@ The file is automatically reloaded when changed.
 
 ## Known limitations
 
-- No `GridView` editing (`EditItemTemplate`), `FormView`, `DetailsView`, `Wizard`.
-- No `UserControl` template properties (`<uc:Box><Template>...`) and no
-  `ValidationSummary` display modes beyond the basics.
+- No `FormView`/`DetailsView` templates beyond Item/Edit/Insert (no pager
+  templates) and no `Wizard` templates for navigation buttons.
+- `UpdatePanel` supports `ContentTemplate`, `UpdateMode` and `ChildrenAsTriggers`;
+  `Triggers` collections, `UpdateProgress` and script combining are not included.
+- `OutputCache` supports `Duration` + `VaryByParam` (GET requests); no
+  `VaryByHeader`/`VaryByControl`/`SqlDependency`.
 - `<% %>` blocks work across server controls, but the controls in the
   non-executed branches stay in the control tree (use `Visible` for that).
 

@@ -26,6 +26,7 @@ internal sealed class PageGenerator
 {
     private static readonly Regex EvalCall = new(@"(?<![.\w])Eval\s*\(", RegexOptions.Compiled);
     private static readonly Regex BindCall = new(@"(?<![.\w])Bind\s*\(", RegexOptions.Compiled);
+    private static readonly Regex BindOnlyRegex = new("^\\s*Bind\\s*\\(\\s*\"(?<f>[^\"]*)\"\\s*\\)\\s*$", RegexOptions.Compiled);
 
     private readonly AspxDocument _document;
     private readonly GenerationOptions _options;
@@ -174,6 +175,12 @@ internal sealed class PageGenerator
             sb.AppendLine($"        this.EnableViewState = {(!string.Equals(page["EnableViewState"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
         if (page["EnableEventValidation"] != null)
             sb.AppendLine($"        this.EnableEventValidation = {(!string.Equals(page["EnableEventValidation"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
+        if (isPage && page["Culture"] != null)
+            sb.AppendLine($"        this.Culture = {Quote(page["Culture"])};");
+        if (isPage && page["UICulture"] != null)
+            sb.AppendLine($"        this.UICulture = {Quote(page["UICulture"])};");
+        if (isPage && page["Trace"] != null)
+            sb.AppendLine($"        this.Trace.IsEnabled = {(!string.Equals(page["Trace"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
         if (isPage && page["ErrorPage"] != null)
             sb.AppendLine($"        this.ErrorPage = {Quote(page["ErrorPage"])};");
 
@@ -325,7 +332,12 @@ internal sealed class PageGenerator
 
         if (property != null && typeof(ITemplate).IsAssignableFrom(property.PropertyType))
         {
-            var templateId = EmitTemplateMethods(element.Children, declareFields: false);
+            // UpdatePanel content is fixed page content (like <asp:Content>):
+            // its controls get designer fields. Data-item templates don't.
+            var isPageContent = string.Equals(property.Name, "ContentTemplate", StringComparison.Ordinal) &&
+                                string.Equals(parentType.RuntimeType?.Name, "UpdatePanel", StringComparison.Ordinal);
+
+            var templateId = EmitTemplateMethods(element.Children, declareFields: isPageContent);
             sb.AppendLine($"        {parentVariable}.{property.Name} = new global::System.Web.UI.CompiledTemplate(this.__b{templateId}, this.__r{templateId});");
             return;
         }
@@ -551,6 +563,15 @@ internal sealed class PageGenerator
         if (mapping.Kind == AttributeKind.Property)
         {
             sb.AppendLine($"        {variable}.DataBinding += (__s, __e) => global::System.Web.UI.ControlPropertySetter.Set(__s, {Quote(mapping.TargetName)}, (object)({expression}));");
+
+            // Two-way binding: Bind("Field") on a property also registers the
+            // field for value extraction (FormView/GridView editing).
+            if (value.IsSingleExpression)
+            {
+                var bindMatch = BindOnlyRegex.Match(value.SingleExpression);
+                if (bindMatch.Success)
+                    sb.AppendLine($"        {variable}.RegisterBindingField({Quote(mapping.TargetName)}, {Quote(bindMatch.Groups["f"].Value)});");
+            }
         }
         else if (mapping.Kind == AttributeKind.HtmlAttribute)
         {

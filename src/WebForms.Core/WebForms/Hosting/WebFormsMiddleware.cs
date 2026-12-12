@@ -12,6 +12,28 @@ namespace WebForms.Hosting;
 /// <summary>Executes compiled WebForms pages for an incoming request.</summary>
 internal static class PageExecutor
 {
+    private sealed record OutputCacheEntry(string Html, string ContentType);
+
+    private static string BuildOutputCacheKey(string virtualPath, OutputCacheSettings settings,
+        Microsoft.AspNetCore.Http.HttpRequest request)
+    {
+        var vary = (settings.VaryByParam ?? "none").Trim();
+        var key = new StringBuilder("__wf_output:").Append(virtualPath);
+        if (string.Equals(vary, "none", StringComparison.OrdinalIgnoreCase)) return key.ToString();
+
+        var form = request.HasFormContentType ? request.Form : default;
+        IEnumerable<string> names = string.Equals(vary, "*", StringComparison.OrdinalIgnoreCase)
+            ? request.Query.Keys.Concat(form.Keys).Distinct()
+            : vary.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        foreach (var name in names.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            key.Append('|').Append(name).Append('=')
+                .Append(request.Query[name].ToString()).Append(';').Append(form[name].ToString());
+        }
+
+        return key.ToString();
+    }
     public static async Task ExecuteAsync(HttpContext coreContext, string siteRoot, string virtualPath)
     {
         System.Web.HttpContext webContext = null;
@@ -31,6 +53,22 @@ internal static class PageExecutor
             }
 
             var compiled = PageCompiler.GetPage(virtualPath, physicalPath);
+
+            // <%@ OutputCache %>: serve the cached rendering when possible.
+            var cacheSettings = compiled.OutputCache;
+            var cacheKey = cacheSettings != null && HttpMethods.IsGet(coreContext.Request.Method)
+                ? BuildOutputCacheKey(virtualPath, cacheSettings, coreContext.Request)
+                : null;
+
+            if (cacheKey != null &&
+                System.Web.UI.Cache.Instance[cacheKey] is OutputCacheEntry cached)
+            {
+                coreContext.Response.StatusCode = 200;
+                coreContext.Response.ContentType = cached.ContentType;
+                coreContext.Response.Headers["X-WebForms-Cache"] = "hit";
+                await coreContext.Response.WriteAsync(cached.Html);
+                return;
+            }
 
             var form = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
             if (coreContext.Request.HasFormContentType)
@@ -57,6 +95,13 @@ internal static class PageExecutor
             page.ProcessRequest(webContext);
 
             await WriteResponseAsync(coreContext, webContext);
+
+            if (cacheKey != null && webContext.Response.RedirectLocation == null)
+            {
+                System.Web.UI.Cache.Instance.Insert(cacheKey,
+                    new OutputCacheEntry(webContext.Response.Buffer.ToString(), webContext.Response.ContentType),
+                    DateTime.UtcNow.AddSeconds(cacheSettings.Duration));
+            }
         }
         catch (Exception ex)
         {
@@ -70,6 +115,14 @@ internal static class PageExecutor
 
         coreContext.Response.StatusCode = response.StatusCode;
         coreContext.Response.ContentType = response.ContentType;
+
+        var policy = response.Cache;
+        var cacheControl = new List<string>();
+        if (policy.Cacheability != null) cacheControl.Add(policy.Cacheability);
+        if (policy.MaxAge.HasValue) cacheControl.Add("max-age=" + (int)policy.MaxAge.Value.TotalSeconds);
+        if (policy.NoStore) cacheControl.Add("no-store");
+        if (cacheControl.Count > 0) coreContext.Response.Headers["Cache-Control"] = string.Join(", ", cacheControl);
+        if (policy.Expires.HasValue) coreContext.Response.Headers["Expires"] = policy.Expires.Value.ToString("R");
 
         foreach (var header in response.Headers.AllKeys)
             coreContext.Response.Headers[header] = response.Headers[header];

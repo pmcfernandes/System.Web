@@ -15,6 +15,13 @@ internal sealed class CompiledPage
     public List<Type> MasterTypes { get; set; } = new();
     public string VirtualPath { get; set; }
     public Assembly Assembly { get; set; }
+    public OutputCacheSettings OutputCache { get; set; }
+}
+
+internal sealed class OutputCacheSettings
+{
+    public int Duration { get; set; }
+    public string VaryByParam { get; set; } = "none";
 }
 
 /// <summary>
@@ -283,12 +290,26 @@ internal static class PageCompiler
             .Select(name => assembly.GetType("WebForms.GeneratedPages." + name, throwOnError: true))
             .ToList();
 
+        // <%@ OutputCache %> of the page (units[0]).
+        OutputCacheSettings outputCache = null;
+        var outputCacheDirective = units[0].Document.FindDirective("OutputCache");
+        if (outputCacheDirective != null &&
+            int.TryParse(outputCacheDirective["Duration"], out var duration) && duration > 0)
+        {
+            outputCache = new OutputCacheSettings
+            {
+                Duration = duration,
+                VaryByParam = outputCacheDirective["VaryByParam"] ?? "none",
+            };
+        }
+
         return new CompiledPage
         {
             PageType = pageGeneratedType,
             MasterTypes = masterTypes,
             VirtualPath = virtualPath,
             Assembly = assembly,
+            OutputCache = outputCache,
         };
     }
 

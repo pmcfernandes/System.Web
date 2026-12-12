@@ -456,8 +456,17 @@ public abstract partial class BaseValidator
 //<![CDATA[
 window.__wfValidators = [];
 window.__wfSummaries = [];
-function WebForms_AddValidator(v) { window.__wfValidators.push(v); }
-function WebForms_AddSummary(id, header, group) { window.__wfSummaries.push({ id: id, header: header, group: group || '' }); }
+function WebForms_AddValidator(v) {
+    for (var i = 0; i < window.__wfValidators.length; i++)
+        if (window.__wfValidators[i].id == v.id) { window.__wfValidators[i] = v; return; }
+    window.__wfValidators.push(v);
+}
+function WebForms_AddSummary(id, header, group) {
+    var s = { id: id, header: header, group: group || '' };
+    for (var i = 0; i < window.__wfSummaries.length; i++)
+        if (window.__wfSummaries[i].id == id) { window.__wfSummaries[i] = s; return; }
+    window.__wfSummaries.push(s);
+}
 function WebForms_GetValue(id) {
     var el = document.getElementById(id);
     if (!el) return '';

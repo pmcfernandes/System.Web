@@ -59,6 +59,7 @@ public abstract class Control
     private Control _parent;
     private Dictionary<int, Control> _renderSlots;
     private HashSet<Control> _slotControls;
+    private List<KeyValuePair<string, string>> _bindingFields;
 
     /// <summary>Gets or sets the programmatic identifier of the control.</summary>
     public string ID { get; set; }
@@ -215,6 +216,50 @@ public abstract class Control
 
     internal Control[] ChildrenSnapshot() =>
         _controls == null ? Array.Empty<Control>() : _controls.ToArray();
+
+    // ------------------------------------------------------------------
+    // Two-way data binding (Bind("Field")) — used when extracting editable
+    // values from rows/forms.
+    // ------------------------------------------------------------------
+
+    /// <summary>Registers that a property of this control is bound to a data field.</summary>
+    [Browsable(false)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void RegisterBindingField(string propertyName, string dataField) =>
+        (_bindingFields ??= new List<KeyValuePair<string, string>>())
+            .Add(new KeyValuePair<string, string>(propertyName, dataField));
+
+    /// <summary>The bound properties of this control (property name, data field).</summary>
+    [Browsable(false)]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public IReadOnlyList<KeyValuePair<string, string>> BindingFields =>
+        (IReadOnlyList<KeyValuePair<string, string>>)_bindingFields
+        ?? Array.Empty<KeyValuePair<string, string>>();
+
+    /// <summary>
+    /// Extracts the current values of the bound input controls inside a
+    /// container (used by FormView/GridView editing).
+    /// </summary>
+    public static Dictionary<string, object> ExtractBoundValues(Control container)
+    {
+        var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        ExtractBoundValuesCore(container, values);
+        return values;
+    }
+
+    private static void ExtractBoundValuesCore(Control control, Dictionary<string, object> values)
+    {
+        foreach (var binding in control.BindingFields)
+        {
+            var property = control.GetType().GetProperty(binding.Key,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (property != null)
+                values[binding.Value] = property.GetValue(control);
+        }
+
+        foreach (var child in control.ChildrenSnapshot())
+            ExtractBoundValuesCore(child, values);
+    }
 
     // ------------------------------------------------------------------
     // State
@@ -411,6 +456,21 @@ public static class DataBinder
         return string.Format(CultureInfo.CurrentCulture, format, value);
     }
 
+    /// <summary>Applies a dictionary of values to an object's properties (editing support).</summary>
+    public static void ApplyValues(object target, IDictionary<string, object> values)
+    {
+        if (target == null || values == null) return;
+
+        foreach (var pair in values)
+        {
+            var property = target.GetType().GetProperty(pair.Key,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (property != null && property.CanWrite && pair.Value != null)
+                property.SetValue(target,
+                    ControlPropertySetter.ConvertValue(pair.Value, property.PropertyType, pair.Key));
+        }
+    }
+
     public static object GetPropertyValue(object container, string propertyName)
     {
         if (container == null) return null;
@@ -501,6 +561,14 @@ public static class ControlPropertySetter
         try
         {
             if (underlying == typeof(string)) return Convert.ToString(value, CultureInfo.InvariantCulture);
+
+            if (targetType == typeof(string[]))
+            {
+                return value is string[] array
+                    ? array
+                    : Convert.ToString(value, CultureInfo.InvariantCulture)?
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
 
             if (underlying.IsEnum)
             {

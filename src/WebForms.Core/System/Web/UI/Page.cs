@@ -136,6 +136,15 @@ public class Page : TemplateControl
     public override bool IsPostBack => _isPostBack;
     public override bool IsValid { get; internal set; } = true;
 
+    /// <summary>Page trace (enabled with Trace="true" in the page directive).</summary>
+    public TraceContext Trace { get; } = new();
+
+    /// <summary>Request culture (e.g. "pt-PT"), set from the page directive.</summary>
+    public string Culture { get; set; }
+
+    /// <summary>UI culture (e.g. "en-US"), set from the page directive.</summary>
+    public string UICulture { get; set; }
+
     /// <summary>The compiled types of the master page chain (page's master, its master, ...).</summary>
     internal List<Type> MasterChain { get; set; }
 
@@ -180,6 +189,21 @@ public class Page : TemplateControl
         _context = context;
         HttpContext.Current = context;
 
+        if (!string.IsNullOrEmpty(Culture))
+            Globalization.CultureInfo.CurrentCulture = Globalization.CultureInfo.GetCultureInfo(Culture);
+        if (!string.IsNullOrEmpty(UICulture))
+            Globalization.CultureInfo.CurrentUICulture = Globalization.CultureInfo.GetCultureInfo(UICulture);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var lastMark = TimeSpan.Zero;
+        void Mark(string phase)
+        {
+            if (!Trace.IsEnabled) return;
+            var now = clock.Elapsed;
+            Trace.AddTiming(phase, now - lastMark);
+            lastMark = now;
+        }
+
         var form = context.Request.Form;
         _isPostBack = context.Request.IsPost && form["__VIEWSTATE"] != null;
 
@@ -191,6 +215,7 @@ public class Page : TemplateControl
 
             RaiseLifecycle(control => control.OnInit(EventArgs.Empty));
             OnInitComplete(EventArgs.Empty);
+            Mark("Init");
 
             if (IsPostBack) RestoreState(form["__VIEWSTATE"]);
 
@@ -199,6 +224,7 @@ public class Page : TemplateControl
 
             RaiseLifecycle(control => control.OnLoad(EventArgs.Empty));
             OnLoadComplete(EventArgs.Empty);
+            Mark("Load");
 
             if (IsPostBack)
             {
@@ -222,14 +248,28 @@ public class Page : TemplateControl
 
             RaiseLifecycle(control => control.OnPreRender(EventArgs.Empty));
             OnPreRenderComplete(EventArgs.Empty);
+            Mark("PreRender");
 
             SaveState();
 
-            var buffer = new StringWriter();
-            var writer = new HtmlTextWriter(buffer);
-            context.CurrentWriter = buffer;
-            RenderControl(writer);
-            context.Response.Write(buffer.ToString());
+            if (string.Equals(form["__ASYNCPOST"], "true", StringComparison.OrdinalIgnoreCase))
+            {
+                // Partial-page rendering (UpdatePanel/ScriptManager).
+                Mark("Render");
+                RenderAsyncResponse(form["__EVENTTARGET"]);
+            }
+            else
+            {
+                var buffer = new StringWriter();
+                var writer = new HtmlTextWriter(buffer);
+                context.CurrentWriter = buffer;
+                RenderControl(writer);
+                Mark("Render");
+
+                if (Trace.IsEnabled) buffer.Write(RenderTraceReport(clock.Elapsed));
+
+                context.Response.Write(buffer.ToString());
+            }
         }
         catch (RequestEndedException)
         {
@@ -469,6 +509,83 @@ public class Page : TemplateControl
         if (Master != null) Master.RenderControl(writer);
         else RenderBody(writer);
     }
+
+    // ------------------------------------------------------------------
+    // Partial rendering (UpdatePanel) and trace
+    // ------------------------------------------------------------------
+
+    /// <summary>Renders only the updated panels as a JSON payload (async post-back).</summary>
+    private void RenderAsyncResponse(string eventTarget)
+    {
+        var panels = new Dictionary<string, string>();
+        var updatePanels = new List<WebControls.UpdatePanel>();
+        CollectControlsOfType(this, updatePanels);
+
+        foreach (var panel in updatePanels)
+        {
+            if (!panel.RequiresUpdate(this, eventTarget)) continue;
+
+            var buffer = new StringWriter();
+            _context.CurrentWriter = buffer;
+            panel.RenderControl(new HtmlTextWriter(buffer));
+            _context.CurrentWriter = null;
+            panels[panel.ClientID] = buffer.ToString();
+        }
+
+        var payload = new Dictionary<string, object>
+        {
+            ["panels"] = panels,
+            ["viewState"] = RenderedViewState,
+            ["eventValidation"] = RenderedEventValidation,
+            ["scripts"] = ClientScript.GetScriptBlockContents(),
+        };
+
+        Response.ContentType = "text/plain; charset=utf-8";
+        Response.Write(System.Text.Json.JsonSerializer.Serialize(payload));
+    }
+
+    private static void CollectControlsOfType<T>(Control root, List<T> results) where T : Control
+    {
+        foreach (var child in root.ChildrenSnapshot())
+        {
+            if (child is T match) results.Add(match);
+            CollectControlsOfType(child, results);
+        }
+    }
+
+    /// <summary>Builds the trace report appended to the page when Trace="true".</summary>
+    private string RenderTraceReport(TimeSpan totalElapsed)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("<hr /><div id=\"__wfTrace\" style=\"font:12px Consolas,monospace;background:#fffbe6;border:1px solid #e0d080;padding:12px;margin-top:16px;\">");
+        sb.AppendLine("<h2 style=\"font-size:14px;margin:0 0 8px 0;\">Trace Information</h2>");
+        sb.AppendLine($"<p><b>Request</b>: {HttpUtility.HtmlEncode(Request.Path)} — total {totalElapsed.TotalMilliseconds:F1} ms</p>");
+
+        sb.AppendLine("<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\" style=\"border-collapse:collapse;\">");
+        sb.AppendLine("<tr><th>#</th><th>Category</th><th>Message</th><th>Elapsed (ms)</th></tr>");
+
+        var index = 1;
+        foreach (var record in Trace.Records)
+        {
+            var style = record.Warning ? " style=\"color:#c0392b;\"" : "";
+            sb.AppendLine(
+                $"<tr{style}><td>{index++}</td><td>{HttpUtility.HtmlEncode(record.Category)}</td>" +
+                $"<td>{HttpUtility.HtmlEncode(record.Message)}</td><td>{record.Elapsed.TotalMilliseconds:F1}</td></tr>");
+        }
+        sb.AppendLine("</table>");
+
+        sb.AppendLine("<h2 style=\"font-size:14px;margin:12px 0 4px 0;\">Control Tree</h2><ul>");
+        AppendControlTree(this, sb, 0);
+        sb.AppendLine("</ul></div>");
+        return sb.ToString();
+    }
+
+    private static void AppendControlTree(Control control, StringBuilder sb, int depth)
+    {
+        var label = (control.ID != null ? control.ID + " — " : "") + control.GetType().Name;
+        sb.AppendLine($"<li style=\"margin-left:{depth * 16}px;\">{HttpUtility.HtmlEncode(label)}</li>");
+        foreach (var child in control.ChildrenSnapshot()) AppendControlTree(child, sb, depth + 1);
+    }
 }
 
 /// <summary>Provides client script registration. Mirrors <c>System.Web.UI.ClientScriptManager</c>.</summary>
@@ -513,6 +630,10 @@ public sealed class ClientScriptManager
 
     internal string RenderClientScriptBlocks() =>
         string.Concat(_blocks.Select(b => $"<script type=\"text/javascript\">\n{b.Value}\n</script>\n"));
+
+    /// <summary>The registered script block bodies (used by async post-backs).</summary>
+    internal List<string> GetScriptBlockContents() =>
+        _blocks.Select(b => b.Value).ToList();
 
     internal string RenderStartupScripts() =>
         string.Concat(_startup.Select(s => $"<script type=\"text/javascript\">\n{s.Value}\n</script>\n"));
