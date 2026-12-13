@@ -313,11 +313,11 @@ public sealed class HttpContext
     }
     public IDictionary Items { get; } = new HybridDictionary();
     public TextWriter CurrentWriter { get; set; }
-    public Security.Principal.IPrincipal User => Core.User?.Identity?.IsAuthenticated == true
+    public System.Security.Principal.IPrincipal User => Core.User?.Identity?.IsAuthenticated == true
         ? new GenericPrincipalAdapter(Core.User)
         : null;
 
-    private sealed class GenericPrincipalAdapter : Security.Principal.IPrincipal
+    private sealed class GenericPrincipalAdapter : System.Security.Principal.IPrincipal
     {
         private readonly System.Security.Claims.ClaimsPrincipal _inner;
         public GenericPrincipalAdapter(System.Security.Claims.ClaimsPrincipal inner) => _inner = inner;

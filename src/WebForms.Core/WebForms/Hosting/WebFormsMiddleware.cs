@@ -66,7 +66,8 @@ internal static class PageExecutor
                 coreContext.Response.StatusCode = 200;
                 coreContext.Response.ContentType = cached.ContentType;
                 coreContext.Response.Headers["X-WebForms-Cache"] = "hit";
-                await coreContext.Response.WriteAsync(cached.Html);
+                await coreContext.Response.WriteAsync(
+                    System.Web.UI.SubstitutionResolver.Resolve(cached.Html, compiled.PageType));
                 return;
             }
 
@@ -94,14 +95,26 @@ internal static class PageExecutor
             page.MasterChain = compiled.MasterTypes;
             page.ProcessRequest(webContext);
 
-            await WriteResponseAsync(coreContext, webContext);
-
+            // Cache the raw output so Substitution markers resolve per request.
             if (cacheKey != null && webContext.Response.RedirectLocation == null)
             {
+                System.Web.Caching.CacheDependency dependency = null;
+                if (!string.IsNullOrEmpty(cacheSettings.Dependency))
+                    dependency = new System.Web.Caching.CacheDependency(
+                        Path.Combine(siteRoot, cacheSettings.Dependency.Replace('/', Path.DirectorySeparatorChar)));
+
                 System.Web.UI.Cache.Instance.Insert(cacheKey,
                     new OutputCacheEntry(webContext.Response.Buffer.ToString(), webContext.Response.ContentType),
+                    dependency,
                     DateTime.UtcNow.AddSeconds(cacheSettings.Duration));
             }
+
+            var resolvedHtml = System.Web.UI.SubstitutionResolver.Resolve(
+                webContext.Response.Buffer.ToString(), compiled.PageType);
+            webContext.Response.Buffer.Clear();
+            webContext.Response.Buffer.Append(resolvedHtml);
+
+            await WriteResponseAsync(coreContext, webContext);
         }
         catch (Exception ex)
         {

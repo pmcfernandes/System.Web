@@ -345,13 +345,17 @@ public class HyperLinkField : DataControlField
 }
 
 /// <summary>Grid view control. Mirrors <c>System.Web.UI.WebControls.GridView</c>.</summary>
-public class GridView : WebControl, INamingContainer
+public class GridView : WebControl, INamingContainer, IDataSourceConsumer
 {
     private readonly List<GridViewRow> _rows = new();
     private readonly List<DataKey> _dataKeys = new();
     private List<object> _materialized;
+    private DataSourceControl _dataSourceControl;
 
     public object DataSource { get; set; }
+
+    /// <summary>ID of a DataSourceControl on the page (declarative data binding).</summary>
+    public string DataSourceID { get; set; }
 
     public DataControlFieldCollection Columns { get; } = new();
 
@@ -498,10 +502,23 @@ public class GridView : WebControl, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
+        {
+            _dataSourceControl = EnsureDataSource();
+            DataSource = _dataSourceControl?.Select();
+        }
         if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
         return _materialized = rows;
+    }
+
+    /// <summary>Resolves the DataSourceControl (post-backs restore rows from view state).</summary>
+    private DataSourceControl EnsureDataSource()
+    {
+        if (_dataSourceControl == null && !string.IsNullOrEmpty(DataSourceID))
+            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
+        return _dataSourceControl;
     }
 
     private void RebuildRows(List<object> rows)
@@ -669,6 +686,14 @@ public class GridView : WebControl, INamingContainer
         var first = rows.FirstOrDefault();
         if (first == null) return fields;
 
+        // Dictionary rows (e.g. SqlDataSource results): one column per key.
+        if (first is IDictionary<string, object> dictionary)
+        {
+            foreach (var key in dictionary.Keys)
+                fields.Add(new BoundField { HeaderText = key, DataField = key });
+            return fields;
+        }
+
         foreach (var property in first.GetType().GetProperties(
                      System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
         {
@@ -794,6 +819,18 @@ public class GridView : WebControl, INamingContainer
         if (updateArgs.Cancel) return;
 
         var updatedArgs = new GridViewUpdatedEventArgs { RowIndex = updateArgs.RowIndex };
+
+        // Declarative editing: let the data source control run the command.
+        if (EnsureDataSource() is { CanUpdate: true })
+        {
+            _dataSourceControl.Update(updateArgs.Keys, updateArgs.NewValues, updateArgs.OldValues);
+            DataSource = null;
+            EditIndex = -1;
+            DataBind();
+            RowUpdated?.Invoke(this, updatedArgs);
+            return;
+        }
+
         try
         {
             // Convenience for in-memory data sources: apply the new values to
@@ -835,6 +872,16 @@ public class GridView : WebControl, INamingContainer
 
         RowDeleting?.Invoke(this, deleteArgs);
         if (deleteArgs.Cancel) return;
+
+        // Declarative editing: let the data source control run the command.
+        if (EnsureDataSource() is { CanDelete: true })
+        {
+            _dataSourceControl.Delete(deleteArgs.Keys, new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase));
+            DataSource = null;
+            DataBind();
+            RowDeleted?.Invoke(this, new GridViewDeletedEventArgs { RowIndex = deleteArgs.RowIndex });
+            return;
+        }
 
         if (row?.DataItem != null && _materialized != null)
             _materialized.Remove(row.DataItem);

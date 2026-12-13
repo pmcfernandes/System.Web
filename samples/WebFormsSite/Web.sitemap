@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<siteMap>
+  <siteMapNode url="~/Default.aspx" title="Home" description="Home page">
+    <siteMapNode url="~/Data.aspx" title="Data" description="Data binding" />
+    <siteMapNode url="~/Edit.aspx" title="Editing" description="Grid editing" />
+    <siteMapNode url="~/Controls.aspx" title="Controls" description="User controls" />
+    <siteMapNode url="~/Ajax.aspx" title="AJAX" description="UpdatePanel and Wizard" />
+    <siteMapNode url="~/Valid.aspx" title="Validation" description="Validation controls" />
+    <siteMapNode url="~/Cache.aspx" title="Cache" description="Output cache" />
+    <siteMapNode url="~/Theme.aspx" title="Theme" description="Themes and skins" />
+    <siteMapNode url="~/Login.aspx" title="Login" description="Forms authentication" />
+    <siteMapNode url="~/About.aspx" title="About" description="About this framework" />
+  </siteMapNode>
+</siteMap>

@@ -23,6 +23,8 @@
     <Content Include="**\*.aspx.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="**\*.master.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="**\*.ascx.cs" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="**\*.skin" Exclude="bin\**;obj\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Web.sitemap" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="web.config" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

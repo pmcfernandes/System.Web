@@ -53,7 +53,7 @@ public readonly struct Color : IEquatable<Color>
 
     public string ToHexString() =>
         _initialized
-            ? string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", R, G, B)
+            ? string.Format(CultureInfo.InvariantCulture, "#{0:x2}{1:x2}{2:x2}", R, G, B)
             : "";
 
     public override string ToString() => _initialized ? ToHexString() : "";

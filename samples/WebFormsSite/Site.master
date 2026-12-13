@@ -12,6 +12,11 @@
         footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #ddd; color: #777; font-size: 12px; }
         .field { margin: 8px 0; }
         .error { color: #c0392b; }
+        .wf-menu ul { list-style: none; margin: 0; padding: 0; }
+        .wf-menu li { display: inline-block; margin-right: 14px; }
+        .wf-menu a { color: #2c3e50; text-decoration: none; font-weight: 600; }
+        .wf-menu .wf-menu-current > a { color: #c0392b; }
+        .wf-menu-level2 { display: none; }
     </style>
 </head>
 <body>
@@ -19,14 +24,13 @@
         <div class="container">
             <header class="site">
                 <h1><asp:Label ID="SiteTitle" runat="server" Text="WebForms Sample" /></h1>
+                <div style="float:right;">
+                    <asp:LoginName ID="HeaderUser" runat="server" FormatString="Hello, {0} " />
+                    <asp:LoginStatus ID="HeaderStatus" runat="server" LoginUrl="~/Login.aspx" />
+                </div>
                 <nav>
-                    <a href="Default.aspx">Home</a>
-                    <a href="Data.aspx">Data</a>
-                    <a href="Edit.aspx">Editing</a>
-                    <a href="Controls.aspx">Controls</a>
-                    <a href="Ajax.aspx">AJAX</a>
-                    <a href="Valid.aspx">Validation</a>
-                    <a href="About.aspx">About</a>
+                    <asp:SiteMapDataSource ID="SiteMapSource" runat="server" />
+                    <asp:Menu ID="MainMenu" runat="server" DataSourceID="SiteMapSource" />
                 </nav>
             </header>
 

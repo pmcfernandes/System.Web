@@ -41,6 +41,8 @@ Check "master page + title" ($r.Html -match "WebForms Sample")
 Check "master footer (master Page_Load)" ($r.Html -match "Requests:")
 Check "first load state" ($r.Html -match "first page load")
 Check "buttons and view state" ($r.Html -match "__doPostBack" -and $r.Html -match "__VIEWSTATE")
+Check "sitemap menu rendered" ($r.Html -match "wf-menu" -and $r.Html -match 'href="/Data.aspx"')
+Check "login status link" ($r.Html -match "Log In")
 
 $vs = [regex]::Match($r.Html, 'name="__VIEWSTATE"[^>]*value="([^"]*)"').Groups[1].Value
 
@@ -211,6 +213,54 @@ $fields["__EVENTARGUMENT"] = "Next"
 $r19 = Post-Html "/Ajax.aspx" $fields
 $d19 = [System.Net.WebUtility]::HtmlDecode($r19.Html)
 Check "wizard advanced to step 2" ($d19 -match "Confirm" -and $d19 -match "Hello,")
+
+Write-Output "== Login flow (/Login.aspx) =="
+$r20 = Get-Html "/Login.aspx"
+Check "HTTP 200" ($r20.Code -eq "200")
+Check "login form" ($r20.Html -match "Remember me")
+
+$dec20 = [System.Net.WebUtility]::HtmlDecode($r20.Html)
+$userBox = [regex]::Match($r20.Html, 'name="([^"]*UserName)"').Groups[1].Value
+$passBox = [regex]::Match($r20.Html, 'name="([^"]*Password)"').Groups[1].Value
+$loginTarget = [regex]::Match($dec20, "__doPostBack\('([^']*LoginButton)',''\)").Groups[1].Value
+Check "login fields extracted" ($userBox -and $passBox -and $loginTarget)
+
+$jar = Join-Path $tmp "wf_cookies.txt"
+Remove-Item $jar -ErrorAction SilentlyContinue
+$fields = Get-PostBackFields $r20.Html
+$fields["__EVENTTARGET"] = $loginTarget
+$fields["__EVENTARGUMENT"] = ""
+$fields[$userBox] = "demo"
+$fields[$passBox] = "demo"
+$curlArgs = @("-s", "-o", (Join-Path $tmp "wf_login_post.html"), "-w", "%{http_code}", "-c", $jar, ($base + "/Login.aspx"), "-X", "POST")
+foreach ($k in $fields.Keys) { $curlArgs += "--data-urlencode"; $curlArgs += ("{0}={1}" -f $k, $fields[$k]) }
+$loginCode = curl.exe @curlArgs
+Check "login redirects after authenticate" ($loginCode -eq "302")
+
+$r21 = curl.exe -s -b $jar ($base + "/Default.aspx")
+Check "signed-in header (LoginName + LoginStatus)" ($r21 -match "Hello, demo" -and $r21 -match "Log Out")
+
+Write-Output "== Cache page (/Cache.aspx, OutputCache + Substitution) =="
+$out1 = Join-Path $tmp "wf_cache1.html"; $hdr1 = Join-Path $tmp "wf_cache1.hdr"
+curl.exe -s -o $out1 -D $hdr1 ($base + "/Cache.aspx") | Out-Null
+$htmlC1 = Get-Content $out1 -Raw
+Check "first request not cached" (-not (Select-String -Path $hdr1 -Pattern "X-WebForms-Cache: hit"))
+Start-Sleep -Seconds 1
+$out2 = Join-Path $tmp "wf_cache2.html"; $hdr2 = Join-Path $tmp "wf_cache2.hdr"
+curl.exe -s -o $out2 -D $hdr2 ($base + "/Cache.aspx") | Out-Null
+$htmlC2 = Get-Content $out2 -Raw
+Check "second request served from cache" ([bool](Select-String -Path $hdr2 -Pattern "X-WebForms-Cache: hit"))
+$t1 = [regex]::Match($htmlC1, 'Page rendered at:.*?>([^<]+)<').Groups[1].Value
+$t2 = [regex]::Match($htmlC2, 'Page rendered at:.*?>([^<]+)<').Groups[1].Value
+Check "cached page body frozen" ($t1 -and ($t1 -eq $t2))
+$f1 = [regex]::Match($htmlC1, '(\d\d:\d\d:\d\d\.\d+)').Groups[1].Value
+$f2 = [regex]::Match($htmlC2, '(\d\d:\d\d:\d\d\.\d+)').Groups[1].Value
+Check "Substitution stays fresh" ($f1 -and $f2 -and ($f1 -ne $f2))
+
+Write-Output "== Theme page (/Theme.aspx) =="
+$r23 = Get-Html "/Theme.aspx"
+Check "HTTP 200" ($r23.Code -eq "200")
+Check "skins override markup colors" ($r23.Html -match "#000080" -and $r23.Html -match "This label is themed navy")
 
 Write-Output "== GET / (default document) =="
 $r9 = Get-Html "/"

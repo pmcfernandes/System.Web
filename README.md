@@ -125,8 +125,11 @@ Construct (builds the control tree)
 | Type | Controls |
 |---|---|
 | `System.Web.UI.WebControls` | `Label`, `TextBox`, `Button`, `LinkButton`, `CheckBox`, `RadioButton`, `DropDownList`, `ListBox`, `ListItem`, `HiddenField`, `Panel`, `PlaceHolder`, `HyperLink`, `Image`, `Literal`, `Content`, `ContentPlaceHolder` |
-| Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`, `CommandField`), `FormView`, `DetailsView`, `Wizard` |
-| Validation | `RequiredFieldValidator`, `CompareValidator`, `RangeValidator`, `RegularExpressionValidator`, `ValidationSummary` |
+| Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`, `CommandField`), `FormView`, `DetailsView`, `Wizard`, `Menu` |
+| Data sources | `ObjectDataSource`, `SqlDataSource` (any ADO.NET provider), `SiteMapDataSource` + `DataSourceID` declarative binding |
+| Validation | `RequiredFieldValidator`, `CompareValidator`, `RangeValidator`, `RegularExpressionValidator`, `CustomValidator`, `ValidationSummary` (BulletList/List/SingleParagraph) |
+| Navigation & auth | `Menu` (Web.sitemap), `Login`, `LoginName`, `LoginStatus`, `FormsAuthentication` |
+| Caching | `Substitution`, `CacheDependency` |
 | `System.Web.UI.HtmlControls` | `HtmlForm`, `HtmlGenericControl`, `HtmlAnchor`, `HtmlImage`, `HtmlInputText`, `HtmlInputPassword`, `HtmlInputHidden`, `HtmlInputSubmit`, `HtmlInputButton`, `HtmlInputReset`, `HtmlInputCheckBox`, `HtmlTitle` |
 
 - Server events: `OnClick="Handler"`, `OnTextChanged`, `OnCheckedChanged`,
@@ -249,6 +252,55 @@ round-tripping `__VIEWSTATE`). `UpdateMode="Conditional"` +
 - `<%@ Page Trace="true" %>` appends a trace report (timings per lifecycle
   phase, `Trace.Write/Warn` messages and the control tree) to the page output.
 
+### Data source controls (`DataSourceID`)
+
+```aspx
+<asp:ObjectDataSource ID="Src" runat="server" TypeName="MyApp.ProductRepository"
+    SelectMethod="SelectAll" UpdateMethod="Update" DeleteMethod="Delete"
+    DataObjectTypeName="MyApp.Product" />
+<asp:GridView ID="Grid1" runat="server" DataSourceID="Src" DataKeyNames="Id"
+    AutoGenerateEditButton="true" />
+```
+
+- Declarative binding: controls with `DataSourceID` bind automatically on first
+  load; edit/insert/delete commands run through the data source.
+- `ObjectDataSource` invokes methods by reflection (`SelectParameters` support
+  `ControlParameter`/`SessionParameter`).
+- `SqlDataSource` runs `SelectCommand`/`UpdateCommand`/`InsertCommand`/
+  `DeleteCommand` through any ADO.NET provider (e.g.
+  `ProviderName="Microsoft.Data.Sqlite.SqliteConnection, Microsoft.Data.Sqlite"`);
+  `@Name` parameters resolve from keys/new/old values or parameter collections.
+
+### Themes and skins
+
+```aspx
+<%@ Page Theme="Blue" ... %>
+```
+
+`App_Theme/Blue/Blue.skin` holds skin declarations (`<asp:Label runat="server"
+ForeColor="Navy" />`, optionally with `SkinID`); skin properties override markup
+properties, like classic ASP.NET themes.
+
+### SiteMap and Menu
+
+`Web.sitemap` (classic `<siteMapNode>` format) + `SiteMapDataSource` + `Menu`
+renders the hierarchy as nested lists (`StaticDisplayLevels` limits depth).
+`SiteMap.CurrentNode` marks the active page.
+
+### Forms authentication (Login controls)
+
+`<asp:Login OnAuthenticate="...">` (set `e.Authenticated` in the handler),
+`LoginName`, `LoginStatus` and `FormsAuthentication.SetAuthCookie/SignOut` —
+cookies are HMAC-signed with the machine key.
+
+### Substitution and CacheDependency
+
+`<asp:Substitution MethodName="GetFreshTime" />` renders a static method's
+result on every request, even inside `<%@ OutputCache %>` pages (the cached body
+keeps a marker that the host replaces per request). `CacheDependency` invalidates
+`Cache.Insert` entries — and `Dependency="web.config"` invalidates cached pages —
+when files change.
+
 ### Validation groups
 
 `ValidationGroup` on validators, `ValidationSummary` and buttons/links
@@ -281,12 +333,18 @@ The file is automatically reloaded when changed.
 
 ## Known limitations
 
-- No `FormView`/`DetailsView` templates beyond Item/Edit/Insert (no pager
-  templates) and no `Wizard` templates for navigation buttons.
+- `Menu` renders nested lists (no dynamic popups) and has no inline
+  `MenuItem` markup; `Login` authenticates through `OnAuthenticate` (no
+  membership provider); no `CreateUserWizard`/`PasswordRecovery`.
+- `SqlDataSource` covers the standard commands (no `SelectCountCommand`,
+  filtering or optimistic concurrency); `ObjectDataSource` supports
+  `DataObjectTypeName` or parameter-based methods.
+- Themes apply at construct time (controls created later are not skinned);
+  no `StyleSheetTheme`/theme folders per control kit.
 - `UpdatePanel` supports `ContentTemplate`, `UpdateMode` and `ChildrenAsTriggers`;
   `Triggers` collections, `UpdateProgress` and script combining are not included.
-- `OutputCache` supports `Duration` + `VaryByParam` (GET requests); no
-  `VaryByHeader`/`VaryByControl`/`SqlDependency`.
+- `OutputCache` supports `Duration`, `VaryByParam` and file `Dependency`; no
+  `VaryByHeader`/`VaryByControl`.
 - `<% %>` blocks work across server controls, but the controls in the
   non-executed branches stay in the control tree (use `Visible` for that).
 

@@ -22,6 +22,9 @@ internal sealed class OutputCacheSettings
 {
     public int Duration { get; set; }
     public string VaryByParam { get; set; } = "none";
+
+    /// <summary>File that invalidates the cached output when it changes.</summary>
+    public string Dependency { get; set; }
 }
 
 /// <summary>
@@ -300,6 +303,7 @@ internal static class PageCompiler
             {
                 Duration = duration,
                 VaryByParam = outputCacheDirective["VaryByParam"] ?? "none",
+                Dependency = outputCacheDirective["Dependency"],
             };
         }
 

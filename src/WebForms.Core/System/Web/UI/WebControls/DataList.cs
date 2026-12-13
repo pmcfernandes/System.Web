@@ -43,12 +43,16 @@ public class RepeaterItem : Control, INamingContainer, IDataItemContainer
 }
 
 /// <summary>Repeating list control. Mirrors <c>System.Web.UI.WebControls.Repeater</c>.</summary>
-public class Repeater : Control, INamingContainer
+public class Repeater : Control, INamingContainer, IDataSourceConsumer
 {
     private readonly List<RepeaterItem> _items = new();
     private List<object> _materialized;
+    private DataSourceControl _dataSourceControl;
 
     public object DataSource { get; set; }
+
+    /// <summary>ID of a DataSourceControl on the page (declarative data binding).</summary>
+    public string DataSourceID { get; set; }
 
     public ITemplate HeaderTemplate { get; set; }
     public ITemplate FooterTemplate { get; set; }
@@ -83,6 +87,11 @@ public class Repeater : Control, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
+        {
+            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
+            DataSource = _dataSourceControl?.Select();
+        }
         if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
@@ -227,12 +236,16 @@ public class DataListItemEventArgs : EventArgs
 }
 
 /// <summary>Table-based repeating control. Mirrors <c>System.Web.UI.WebControls.DataList</c>.</summary>
-public class DataList : WebControl, INamingContainer
+public class DataList : WebControl, INamingContainer, IDataSourceConsumer
 {
     private readonly List<DataListItem> _items = new();
     private List<object> _materialized;
+    private DataSourceControl _dataSourceControl;
 
     public object DataSource { get; set; }
+
+    /// <summary>ID of a DataSourceControl on the page (declarative data binding).</summary>
+    public string DataSourceID { get; set; }
 
     public ITemplate HeaderTemplate { get; set; }
     public ITemplate FooterTemplate { get; set; }
@@ -298,6 +311,11 @@ public class DataList : WebControl, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
+        {
+            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
+            DataSource = _dataSourceControl?.Select();
+        }
         if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);

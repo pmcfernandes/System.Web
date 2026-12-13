@@ -1301,6 +1301,463 @@ public class EndToEndTests : IDisposable
         return (html, core.Response.Headers["X-WebForms-Cache"].ToString());
     }
 
+    [Fact]
+    public void ObjectDataSource_supports_declarative_binding_and_editing()
+    {
+        var suffix = Guid.NewGuid().ToString("N").Substring(0, 8);
+        var productType = "Product_" + suffix;
+        var repoType = "Repo_" + suffix;
+
+        var physical = WritePage("Ods.aspx",
+            $"""
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Ods.aspx.cs" Inherits="MyApp.OdsPage" %>
+            <form id="form1" runat="server">
+              <asp:ObjectDataSource ID="Src" runat="server" TypeName="MyApp.{repoType}"
+                  SelectMethod="SelectAll" UpdateMethod="Update" DeleteMethod="Delete"
+                  InsertMethod="Insert" DataObjectTypeName="MyApp.{productType}" />
+              <asp:GridView ID="Grid1" runat="server" DataSourceID="Src" DataKeyNames="Id" AutoGenerateColumns="false">
+                <Columns>
+                  <asp:BoundField HeaderText="Name" DataField="Name" />
+                  <asp:CommandField ShowEditButton="true" ShowDeleteButton="true" />
+                </Columns>
+              </asp:GridView>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            $$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public class {{productType}} { public int Id { get; set; } public string Name { get; set; } }
+
+                public class {{repoType}}
+                {
+                    public static readonly List<{{productType}}> Store = new List<{{productType}}>
+                    {
+                        new {{productType}} { Id = 1, Name = "Alpha" },
+                        new {{productType}} { Id = 2, Name = "Bravo" },
+                    };
+
+                    public List<{{productType}}> SelectAll() => Store.ToList();
+
+                    public void Update({{productType}} p)
+                    {
+                        var index = Store.FindIndex(x => x.Id == p.Id);
+                        if (index >= 0) Store[index] = p;
+                    }
+
+                    public void Delete(int Id) => Store.RemoveAll(x => x.Id == Id);
+
+                    public void Insert({{productType}} p)
+                    {
+                        p.Id = (Store.Count == 0 ? 0 : Store.Max(x => x.Id)) + 1;
+                        Store.Add(p);
+                    }
+                }
+
+                public partial class OdsPage : Page
+                {
+                }
+            }
+            """);
+
+        string MatchLink(string html, string text) =>
+            Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+        // 1. Declarative binding: no DataBind() call anywhere.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains(">Alpha<", html1);
+        Assert.Contains(">Bravo<", html1);
+
+        // 2. Edit the second row: the ObjectDataSource runs Update(Product).
+        var editTargets = Regex.Matches(Unescape(html1),
+            @"__doPostBack\('([^']*)',''\)[^>]*>\s*edit\s*</a>").Select(m => m.Groups[1].Value).ToList();
+        var (html2, _, _) = Execute(physical, BuildPostBack(html1, editTargets[1]), "POST");
+
+        var textBox = Regex.Match(html2, "name=\"([^\"]*)\"[^>]*value=\"Bravo\"").Groups[1].Value;
+        var updateForm = BuildPostBack(html2, MatchLink(html2, "update"));
+        updateForm[textBox] = "BravoX";
+
+        var (html3, _, _) = Execute(physical, updateForm, "POST");
+        Assert.Contains(">BravoX<", html3);
+        Assert.DoesNotContain(">Bravo<", html3);
+
+        // 3. Delete the first row: the ObjectDataSource runs Delete(Id).
+        var (html4, _, _) = Execute(physical, BuildPostBack(html3, MatchLink(html3, "delete")), "POST");
+        Assert.DoesNotContain(">Alpha<", html4);
+        Assert.Contains(">BravoX<", html4);
+    }
+
+    [Fact]
+    public void SqlDataSource_binds_updates_and_inserts()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), "wf_" + Guid.NewGuid().ToString("N") + ".db");
+        try
+        {
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    "CREATE TABLE Products (Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT);" +
+                    "INSERT INTO Products (Id, Name) VALUES (1, 'Alpha'), (2, 'Bravo');";
+                command.ExecuteNonQuery();
+            }
+
+            var physical = WritePage("Sds.aspx",
+                $"""
+                <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Sds.aspx.cs" Inherits="MyApp.SdsPage" %>
+                <form id="form1" runat="server">
+                  <asp:SqlDataSource ID="Src" runat="server"
+                      ProviderName="Microsoft.Data.Sqlite.SqliteConnection, Microsoft.Data.Sqlite"
+                      ConnectionString="Data Source={dbPath}"
+                      SelectCommand="SELECT Id, Name FROM Products ORDER BY Id"
+                      UpdateCommand="UPDATE Products SET Name = @Name WHERE Id = @Id"
+                      InsertCommand="INSERT INTO Products (Name) VALUES (@Name)" />
+                  <asp:GridView ID="Grid1" runat="server" DataSourceID="Src" DataKeyNames="Id"
+                      AutoGenerateEditButton="true" />
+                  <asp:FormView ID="FV1" runat="server" DataSourceID="Src" DataKeyNames="Id" DefaultMode="Insert"
+                      OnItemInserted="FV1_Inserted">
+                    <InsertItemTemplate>
+                      <asp:TextBox ID="NewName" runat="server" Text='<%# Bind("Name") %>' />
+                      <asp:LinkButton ID="Insert" runat="server" Text="insert" CommandName="Insert" />
+                    </InsertItemTemplate>
+                  </asp:FormView>
+                  <asp:Label ID="Info" runat="server" />
+                </form>
+                """,
+                """
+                using System;
+                using System.Web.UI;
+
+                namespace MyApp
+                {
+                    public partial class SdsPage : Page
+                    {
+                        protected void FV1_Inserted(object source, EventArgs e)
+                        {
+                            // Classic pattern: rebind the other data controls.
+                            Grid1.DataBind();
+                            Info.Text = "inserted";
+                        }
+                    }
+                }
+                """);
+
+            string MatchLink(string html, string text) =>
+                Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+            // 1. Dictionary rows auto-generate columns.
+            (string Html, System.Web.UI.Page Page, System.Web.HttpContext Ctx) Step(string name,
+                Func<(string, System.Web.UI.Page, System.Web.HttpContext)> action)
+            {
+                try { return action(); }
+                catch (Exception ex) { throw new Exception("STEP-FAILED: " + name, ex); }
+            }
+
+            Assert.Equal(2L, CountRows("SELECT COUNT(*) FROM Products"));
+
+            var (html1, _, _) = Step("get", () => Execute(physical));
+            Assert.Contains(">Alpha<", html1);
+            Assert.Contains(">Bravo<", html1);
+
+            // 2. Edit the second row (UPDATE ... SET Name = @Name WHERE Id = @Id).
+            var editTargets = Regex.Matches(Unescape(html1),
+                @"__doPostBack\('([^']*)',''\)[^>]*>\s*edit\s*</a>").Select(m => m.Groups[1].Value).ToList();
+            var (html2, _, _) = Step("edit-post", () => Execute(physical, BuildPostBack(html1, editTargets[1]), "POST"));
+
+            var textBox = Regex.Match(html2, "name=\"([^\"]*)\"[^>]*value=\"Bravo\"").Groups[1].Value;
+            var updateForm = BuildPostBack(html2, MatchLink(html2, "update"));
+            updateForm[textBox] = "Bravo2";
+            var (html3, _, _) = Step("update-post", () => Execute(physical, updateForm, "POST"));
+            Assert.Contains(">Bravo2<", html3);
+
+            // 3. Insert through the FormView (two-way Bind).
+            var newBox = Regex.Match(html3, "name=\"([^\"]*NewName)\"").Groups[1].Value;
+            Assert.False(string.IsNullOrEmpty(newBox));
+            var insertForm = BuildPostBack(html3, MatchLink(html3, "insert"));
+            insertForm[newBox] = "Gamma";
+            var (html4, _, _) = Step("insert-post", () => Execute(physical, insertForm, "POST"));
+            Assert.Contains(">Gamma<", html4);
+            Assert.Contains("inserted", html4);
+
+            // 4. The database itself was updated.
+            Assert.Equal(2L, CountRows("SELECT COUNT(*) FROM Products WHERE Name IN ('Bravo2', 'Gamma')"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { File.Delete(dbPath); } catch { /* best effort */ }
+        }
+
+        long CountRows(string sql)
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            return (long)command.ExecuteScalar();
+        }
+    }
+
+    [Fact]
+    public void Themes_apply_skins_over_markup_properties()
+    {
+        var themeDirectory = Path.Combine(_siteRoot, "App_Theme", "Blue");
+        Directory.CreateDirectory(themeDirectory);
+        File.WriteAllText(Path.Combine(themeDirectory, "Blue.skin"),
+            """
+            <asp:Label runat="server" ForeColor="Red" />
+            <asp:Label runat="server" ForeColor="Red" SkinID="Fancy" Text="skin-text" />
+            """);
+
+        var physical = WritePage("Theme.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Theme.aspx.cs" Inherits="MyApp.ThemePage" Theme="Blue" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="L1" runat="server" Text="markup-text" ForeColor="Blue" />
+              <asp:Label ID="L2" runat="server" Text="fancy-text" SkinID="Fancy" ForeColor="Green" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class ThemePage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        // Theme skins override markup properties (classic Theme semantics).
+        Assert.Contains("#ff0000", html);      // both labels become red
+        Assert.DoesNotContain("#0000ff", html); // markup blue overridden
+        Assert.Contains("markup-text", html);   // plain label keeps its text
+        Assert.Contains("skin-text", html);     // SkinID="Fancy" skin overrides the text
+    }
+
+    [Fact]
+    public void Menu_renders_the_sitemap_hierarchy()
+    {
+        File.WriteAllText(Path.Combine(_siteRoot, "Web.sitemap"),
+            """
+            <?xml version="1.0" encoding="utf-8" ?>
+            <siteMap>
+              <siteMapNode url="~/Default.aspx" title="Home">
+                <siteMapNode url="~/Data.aspx" title="Data" />
+                <siteMapNode url="~/Tools.aspx" title="Tools">
+                  <siteMapNode url="~/Tools/Report.aspx" title="Report" />
+                </siteMapNode>
+              </siteMapNode>
+            </siteMap>
+            """);
+
+        var physical = WritePage("Nav.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Nav.aspx.cs" Inherits="MyApp.NavPage" %>
+            <form id="form1" runat="server">
+              <asp:SiteMapDataSource ID="Src" runat="server" />
+              <asp:Menu ID="Menu1" runat="server" DataSourceID="Src" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class NavPage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        Assert.Contains(">Data<", html);      // top level
+        Assert.Contains(">Tools<", html);
+        Assert.Contains(">Report<", html);    // nested level
+        Assert.Contains("href=\"/Data.aspx\"", html);
+        Assert.Contains("href=\"/Tools/Report.aspx\"", html);
+    }
+
+    [Fact]
+    public void Login_authenticates_and_rememberes_the_user()
+    {
+        var physical = WritePage("Login.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Login.aspx.cs" Inherits="MyApp.LoginPage" %>
+            <form id="form1" runat="server">
+              <asp:Login ID="Login1" runat="server" OnAuthenticate="Login1_Authenticate"
+                  DestinationPageUrl="~/Home.aspx" />
+              <asp:LoginName ID="Name1" runat="server" FormatString="user:{0}" />
+              <asp:LoginStatus ID="Status1" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class LoginPage : Page
+                {
+                    protected void Login1_Authenticate(object source, AuthenticateEventArgs e)
+                    {
+                        e.Authenticated = e.UserName == "alice" && e.Password == "secret";
+                    }
+                }
+            }
+            """);
+
+        string MatchLink(string html, string text) =>
+            Regex.Match(Unescape(html), @"__doPostBack\('([^']*)',''\)[^>]*>\s*" + text + @"\s*</a>").Groups[1].Value;
+
+        // 1. First load: login form, nobody signed in.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("Remember me", html1);
+        Assert.DoesNotContain("user:", html1);
+
+        var userBox = Regex.Match(html1, "name=\"([^\"]*UserName)\"").Groups[1].Value;
+        var passBox = Regex.Match(html1, "name=\"([^\"]*Password)\"").Groups[1].Value;
+        var loginTarget = ExtractPostBackTarget(html1);
+        Assert.True(!string.IsNullOrEmpty(userBox) && !string.IsNullOrEmpty(loginTarget));
+
+        // 2. Wrong password → failure text, no cookie.
+        var failForm = BuildPostBack(html1, loginTarget, (userBox, "alice"), (passBox, "wrong"));
+        var (html2, _, ctx2) = Execute(physical, failForm, "POST");
+        Assert.Contains("Login attempt failed", html2);
+        Assert.Null(ctx2.Response.Cookies[System.Web.Security.FormsAuthentication.CookieName]);
+
+        // 3. Correct credentials → auth cookie + redirect to the destination.
+        var okForm = BuildPostBack(html1, loginTarget, (userBox, "alice"), (passBox, "secret"));
+        var (_, _, ctx3) = Execute(physical, okForm, "POST");
+        var cookie = ctx3.Response.Cookies[System.Web.Security.FormsAuthentication.CookieName];
+        Assert.NotNull(cookie);
+        Assert.Equal("/Home.aspx", ctx3.Response.RedirectLocation);
+
+        // 4. The next request with the cookie shows the user and a logout link.
+        var (html4, _, _) = Execute(physical, null, "GET", cookie.Value);
+        Assert.Contains("user:alice", html4);
+        Assert.Contains("Log Out", html4);
+    }
+
+    [Fact]
+    public void CustomValidator_validates_on_the_server()
+    {
+        var physical = WritePage("Cv.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Cv.aspx.cs" Inherits="MyApp.CvPage" %>
+            <form id="form1" runat="server">
+              <asp:ValidationSummary ID="Summary" runat="server" DisplayMode="SingleParagraph" />
+              <asp:TextBox ID="Email" runat="server" />
+              <asp:CustomValidator ID="EmailCheck" runat="server" ControlToValidate="Email"
+                  ErrorMessage="bad-email" ClientValidationFunction="checkEmail"
+                  OnServerValidate="Email_ServerValidate" />
+              <asp:Button ID="Go" runat="server" Text="go" OnClick="Go_Click" />
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System;
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class CvPage : Page
+                {
+                    protected void Email_ServerValidate(object source, ServerValidateEventArgs args)
+                    {
+                        args.IsValid = args.Value != null && args.Value.EndsWith("@example.com");
+                    }
+
+                    protected void Go_Click(object sender, EventArgs e)
+                    {
+                        Info.Text = IsValid ? "valid" : "invalid";
+                    }
+                }
+            }
+            """);
+
+        // Client script carries the custom function name.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("checkEmail", html1);
+        Assert.Contains("type:'custom'", html1);
+
+        var viewState = ExtractViewState(html1);
+        var eventValidation = ExtractEventValidation(html1);
+        var target = ExtractPostBackTarget(html1);
+
+        NameValueCollection Post(string value) => new()
+        {
+            ["__VIEWSTATE"] = viewState,
+            ["__EVENTVALIDATION"] = eventValidation,
+            ["__EVENTTARGET"] = target,
+            ["__EVENTARGUMENT"] = "",
+            ["form1$Email"] = value,
+        };
+
+        var (html2, _, _) = Execute(physical, Post("x@other.com"), "POST");
+        Assert.Contains("invalid", html2);
+        Assert.Contains("bad-email", html2);
+        Assert.DoesNotContain("<li>bad-email", html2); // SingleParagraph summary
+
+        var (html3, _, _) = Execute(physical, Post("x@example.com"), "POST");
+        Assert.Contains("valid", html3);
+    }
+
+    [Fact]
+    public async Task Substitution_renders_fresh_content_in_cached_pages()
+    {
+        var counterKey = "subst-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(_siteRoot, "Sub.aspx"),
+            $"""
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Sub.aspx.cs" Inherits="MyApp.SubPage" %>
+            <%@ OutputCache Duration="60" VaryByParam="none" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Hits" runat="server" />
+              <asp:Substitution ID="Stamp" runat="server" MethodName="GetStamp" />
+            </form>
+            """);
+        File.WriteAllText(Path.Combine(_siteRoot, "Sub.aspx.cs"),
+            $$"""
+            using System;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public partial class SubPage : Page
+                {
+                    protected void Page_Load(object sender, EventArgs e)
+                    {
+                        var count = (Application["{{counterKey}}"] as int? ?? 0) + 1;
+                        Application["{{counterKey}}"] = count;
+                        Hits.Text = "hits:" + count;
+                    }
+
+                    public static string GetStamp() => "stamp-" + DateTime.UtcNow.Ticks;
+                }
+            }
+            """);
+
+        var (firstHtml, _) = await ExecuteViaHost("/Sub.aspx");
+        Assert.Contains("hits:1", firstHtml);
+        var stamp1 = Regex.Match(firstHtml, @"stamp-\d+").Value;
+        Assert.False(string.IsNullOrEmpty(stamp1));
+
+        // Cached body, but the substitution region stays fresh.
+        var (secondHtml, cacheHeader) = await ExecuteViaHost("/Sub.aspx");
+        Assert.Equal("hit", cacheHeader);
+        Assert.Contains("hits:1", secondHtml);
+        var stamp2 = Regex.Match(secondHtml, @"stamp-\d+").Value;
+        Assert.NotEqual(stamp1, stamp2);
+    }
+
     private string WritePage(string name, string markup, string codebehind)
     {
         var physical = Path.Combine(_siteRoot, name);
@@ -1310,7 +1767,7 @@ public class EndToEndTests : IDisposable
     }
 
     private (string Html, System.Web.UI.Page Page, System.Web.HttpContext Context) Execute(
-        string physicalPath, NameValueCollection form = null, string method = "GET")
+        string physicalPath, NameValueCollection form = null, string method = "GET", string authCookie = null)
     {
         PageCompiler.Configure(_siteRoot);
         var virtualPath = "/" + Path.GetFileName(physicalPath);
@@ -1319,6 +1776,8 @@ public class EndToEndTests : IDisposable
         var core = new DefaultHttpContext();
         core.Request.Method = method;
         core.Request.Path = virtualPath;
+        if (authCookie != null)
+            core.Request.Headers["Cookie"] = System.Web.Security.FormsAuthentication.CookieName + "=" + authCookie;
 
         var webContext = new System.Web.HttpContext(core, _siteRoot,
             form ?? new NameValueCollection()) { Request = { PhysicalPath = physicalPath } };

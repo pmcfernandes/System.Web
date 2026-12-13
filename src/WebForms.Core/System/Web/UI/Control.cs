@@ -64,6 +64,9 @@ public abstract class Control
     /// <summary>Gets or sets the programmatic identifier of the control.</summary>
     public string ID { get; set; }
 
+    /// <summary>Gets or sets the skin identifier used by themes (App_Theme).</summary>
+    public string SkinID { get; set; }
+
     /// <summary>Gets the unique, hierarchically qualified identifier used for post-back data.</summary>
     public string UniqueID
     {
@@ -171,9 +174,13 @@ public abstract class Control
     /// <summary>Binds a data source to the control and all its children.</summary>
     public virtual void DataBind()
     {
+        DataSourceBound = true;
         OnDataBinding(EventArgs.Empty);
         foreach (var child in ChildrenSnapshot()) child.DataBind();
     }
+
+    /// <summary>Set when the control has been data bound (declarative binding).</summary>
+    internal bool DataSourceBound { get; set; }
 
     // ------------------------------------------------------------------
     // Rendering

@@ -1,0 +1,3 @@
+<asp:Label runat="server" ForeColor="Navy" />
+<asp:Button runat="server" BackColor="#ddeeff" />
+<asp:HyperLink runat="server" ForeColor="Navy" />

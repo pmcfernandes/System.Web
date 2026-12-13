@@ -555,11 +555,17 @@ public class ListItemCollection : IEnumerable<ListItem>
 }
 
 /// <summary>Base class for list-based controls.</summary>
-public abstract class ListControl : WebControl, IPostBackDataHandler
+public abstract class ListControl : WebControl, IPostBackDataHandler, IDataSourceConsumer
 {
+    private DataSourceControl _dataSourceControl;
+
     public ListItemCollection Items { get; } = new();
 
     public object DataSource { get; set; }
+
+    /// <summary>ID of a DataSourceControl on the page (declarative data binding).</summary>
+    public string DataSourceID { get; set; }
+
     public string DataTextField { get; set; }
     public string DataValueField { get; set; }
 
@@ -601,6 +607,11 @@ public abstract class ListControl : WebControl, IPostBackDataHandler
     protected internal override void OnDataBinding(EventArgs e)
     {
         base.OnDataBinding(e);
+        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
+        {
+            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
+            DataSource = _dataSourceControl?.Select();
+        }
         if (DataSource == null) return;
 
         Items.Clear();

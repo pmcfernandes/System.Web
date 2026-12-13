@@ -5,6 +5,9 @@ namespace System.Web.UI.WebControls;
 /// <summary>Display mode of a validator.</summary>
 public enum ValidatorDisplay { None, Dynamic, Static }
 
+/// <summary>Display mode of a <see cref="ValidationSummary"/>.</summary>
+public enum ValidationSummaryDisplayMode { BulletList, List, SingleParagraph }
+
 /// <summary>Comparison operators for <see cref="CompareValidator"/>.</summary>
 public enum ValidationCompareOperator
 {
@@ -342,6 +345,46 @@ public class RegularExpressionValidator : BaseValidator
         $"pattern:{ToJsString(ValidationExpression)}}}";
 }
 
+public delegate void ServerValidateEventHandler(object source, ServerValidateEventArgs e);
+
+public class ServerValidateEventArgs : EventArgs
+{
+    public ServerValidateEventArgs(string value, bool isValid)
+    {
+        Value = value;
+        IsValid = isValid;
+    }
+
+    public string Value { get; }
+    public bool IsValid { get; set; }
+}
+
+/// <summary>Validation with custom server/client logic. Mirrors <c>CustomValidator</c>.</summary>
+public class CustomValidator : BaseValidator
+{
+    /// <summary>Client function name: function(value) returns boolean.</summary>
+    public string ClientValidationFunction
+    {
+        get => (string)ViewState["ClientValidationFunction"] ?? "";
+        set => ViewState["ClientValidationFunction"] = value;
+    }
+
+    public event ServerValidateEventHandler ServerValidate;
+
+    protected override bool EvaluateIsValid()
+    {
+        var args = new ServerValidateEventArgs(GetControlText(), true);
+        ServerValidate?.Invoke(this, args);
+        return args.IsValid;
+    }
+
+    protected override string ClientValidatorType => "custom";
+
+    protected override string BuildClientDescriptor() =>
+        $"{{id:'{ClientID}',control:'{GetClientControlId()}',type:'custom',message:{ToJsString(ErrorMessage)},display:'{Display}',group:{ToJsString(ValidationGroup ?? "")}," +
+        $"fn:{ToJsString(ClientValidationFunction)}}}";
+}
+
 /// <summary>Summarizes validation errors. Mirrors <c>ValidationSummary</c>.</summary>
 public class ValidationSummary : WebControl
 {
@@ -363,6 +406,12 @@ public class ValidationSummary : WebControl
         set => ViewState["ShowSummary"] = value;
     }
 
+    public ValidationSummaryDisplayMode DisplayMode
+    {
+        get => ViewState["DisplayMode"] is ValidationSummaryDisplayMode m ? m : ValidationSummaryDisplayMode.BulletList;
+        set => ViewState["DisplayMode"] = value;
+    }
+
     protected override void AddAttributesToRender(HtmlTextWriter writer)
     {
         // Rendered as a plain container.
@@ -374,7 +423,7 @@ public class ValidationSummary : WebControl
         Page?.ClientScript.RegisterClientScriptBlock("WebFormsValidationLibrary",
             BaseValidator.ValidationScriptLibraryPublic);
         Page?.ClientScript.RegisterClientScriptBlock("WebFormsValidationSummary",
-            $"WebForms_AddSummary('{ClientID}', {BaseValidator.ToJsStringPublic(HeaderText)}, {BaseValidator.ToJsStringPublic(ValidationGroup ?? "")});");
+            $"WebForms_AddSummary('{ClientID}', {BaseValidator.ToJsStringPublic(HeaderText)}, {BaseValidator.ToJsStringPublic(ValidationGroup ?? "")}, '{DisplayMode}');");
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -390,14 +439,31 @@ public class ValidationSummary : WebControl
                 writer.WriteEncodedText(HeaderText);
                 writer.RenderEndTag();
             }
-            writer.RenderBeginTag("ul");
-            foreach (var validator in CollectInvalid())
+
+            var messages = CollectInvalid().Select(v => v.ErrorMessage ?? "").ToList();
+            switch (DisplayMode)
             {
-                writer.RenderBeginTag("li");
-                writer.WriteEncodedText(validator.ErrorMessage);
-                writer.RenderEndTag();
+                case ValidationSummaryDisplayMode.SingleParagraph:
+                    writer.WriteEncodedText(string.Join(" ", messages));
+                    break;
+                case ValidationSummaryDisplayMode.List:
+                    for (var i = 0; i < messages.Count; i++)
+                    {
+                        if (i > 0) writer.Write("<br />");
+                        writer.WriteEncodedText(messages[i]);
+                    }
+                    break;
+                default:
+                    writer.RenderBeginTag("ul");
+                    foreach (var message in messages)
+                    {
+                        writer.RenderBeginTag("li");
+                        writer.WriteEncodedText(message);
+                        writer.RenderEndTag();
+                    }
+                    writer.RenderEndTag();
+                    break;
             }
-            writer.RenderEndTag();
         }
 
         writer.RenderEndTag();
@@ -461,8 +527,8 @@ function WebForms_AddValidator(v) {
         if (window.__wfValidators[i].id == v.id) { window.__wfValidators[i] = v; return; }
     window.__wfValidators.push(v);
 }
-function WebForms_AddSummary(id, header, group) {
-    var s = { id: id, header: header, group: group || '' };
+function WebForms_AddSummary(id, header, group, mode) {
+    var s = { id: id, header: header, group: group || '', mode: mode || 'BulletList' };
     for (var i = 0; i < window.__wfSummaries.length; i++)
         if (window.__wfSummaries[i].id == id) { window.__wfSummaries[i] = s; return; }
     window.__wfSummaries.push(s);
@@ -512,6 +578,8 @@ function Page_ClientValidate(group) {
             }
         } else if (v.type == 'regex') {
             valid = value.length == 0 || new RegExp(v.pattern).test(value);
+        } else if (v.type == 'custom') {
+            valid = (typeof window[v.fn] === 'function') ? !!window[v.fn](value) : true;
         }
         var el = document.getElementById(v.id);
         if (el) el.style.display = (valid && v.display == 'Dynamic') ? 'none' : (v.display == 'None' ? 'none' : '');
@@ -524,7 +592,13 @@ function Page_ClientValidate(group) {
         var html = '';
         if (messages.length > 0) {
             if (summary.header) html += '<strong>' + summary.header + '</strong>';
-            html += '<ul><li>' + messages.join('</li><li>') + '</li></ul>';
+            if (summary.mode == 'SingleParagraph') {
+                html += messages.join(' ');
+            } else if (summary.mode == 'List') {
+                html += messages.join('<br />');
+            } else {
+                html += '<ul><li>' + messages.join('</li><li>') + '</li></ul>';
+            }
         }
         host.innerHTML = html;
     }

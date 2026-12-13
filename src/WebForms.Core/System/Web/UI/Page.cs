@@ -145,6 +145,9 @@ public class Page : TemplateControl
     /// <summary>UI culture (e.g. "en-US"), set from the page directive.</summary>
     public string UICulture { get; set; }
 
+    /// <summary>Theme name (App_Theme/{Theme}/*.skin), set from the page directive.</summary>
+    public string Theme { get; set; }
+
     /// <summary>The compiled types of the master page chain (page's master, its master, ...).</summary>
     internal List<Type> MasterChain { get; set; }
 
@@ -211,6 +214,10 @@ public class Page : TemplateControl
         {
             ConstructFramework();
 
+            // Classic themes: skin properties override markup properties.
+            if (!string.IsNullOrEmpty(Theme))
+                ThemeManager.ApplyTheme(this, Theme, _context.SiteRoot);
+
             if (AutoEventWireup) ControlEvents.AutoWirePageEvents(this);
 
             RaiseLifecycle(control => control.OnInit(EventArgs.Empty));
@@ -221,6 +228,10 @@ public class Page : TemplateControl
 
             var changedHandlers = new List<IPostBackDataHandler>();
             if (IsPostBack) LoadPostDataRecursive(this, form, changedHandlers);
+
+            // Declarative binding: controls with DataSourceID bind themselves
+            // on first load (classic behaviour).
+            if (!IsPostBack) AutoBindDataSources();
 
             RaiseLifecycle(control => control.OnLoad(EventArgs.Empty));
             OnLoadComplete(EventArgs.Empty);
@@ -553,6 +564,26 @@ public class Page : TemplateControl
         }
     }
 
+    /// <summary>Auto-binds the controls that declare a DataSourceID.</summary>
+    private void AutoBindDataSources()
+    {
+        var stack = new Stack<Control>();
+        stack.Push(this);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (current is WebControls.IDataSourceConsumer consumer &&
+                !string.IsNullOrEmpty(consumer.DataSourceID) &&
+                !current.DataSourceBound)
+            {
+                current.DataBind();
+                continue;
+            }
+
+            foreach (var child in current.ChildrenSnapshot()) stack.Push(child);
+        }
+    }
+
     /// <summary>Builds the trace report appended to the page when Trace="true".</summary>
     private string RenderTraceReport(TimeSpan totalElapsed)
     {
@@ -646,15 +677,30 @@ public sealed class ClientScriptManager
 public sealed class Cache
 {
     internal static readonly Cache Instance = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (object Value, DateTime Expiry)> _items = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (object Value, DateTime Expiry, Caching.CacheDependency Dependency)> _items = new();
 
     public object this[string key]
     {
-        get => _items.TryGetValue(key, out var entry) && entry.Expiry > DateTime.UtcNow ? entry.Value : null;
-        set => _items[key] = (value, DateTime.UtcNow.AddMinutes(20));
+        get
+        {
+            if (!_items.TryGetValue(key, out var entry)) return null;
+            if (entry.Expiry <= DateTime.UtcNow || entry.Dependency?.HasChanged == true)
+            {
+                _items.TryRemove(key, out _);
+                return null;
+            }
+            return entry.Value;
+        }
+        set => _items[key] = (value, DateTime.UtcNow.AddMinutes(20), null);
     }
 
     public void Insert(string key, object value) => this[key] = value;
-    public void Insert(string key, object value, DateTime absoluteExpiration) => _items[key] = (value, absoluteExpiration);
+    public void Insert(string key, object value, DateTime absoluteExpiration) =>
+        _items[key] = (value, absoluteExpiration, null);
+    public void Insert(string key, object value, Caching.CacheDependency dependency) =>
+        _items[key] = (value, DateTime.UtcNow.AddMinutes(20), dependency);
+    public void Insert(string key, object value, Caching.CacheDependency dependency, DateTime absoluteExpiration) =>
+        _items[key] = (value, absoluteExpiration, dependency);
+
     public object Remove(string key) => _items.TryRemove(key, out var entry) ? entry.Value : null;
 }

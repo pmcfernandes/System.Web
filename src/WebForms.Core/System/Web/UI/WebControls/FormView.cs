@@ -66,13 +66,17 @@ public class FormViewRow : Control, INamingContainer, IDataItemContainer
 /// Single-record data bound control with ReadOnly/Edit/Insert modes.
 /// Mirrors <c>System.Web.UI.WebControls.FormView</c>.
 /// </summary>
-public class FormView : WebControl, INamingContainer
+public class FormView : WebControl, INamingContainer, IDataSourceConsumer
 {
     private List<object> _materialized;
     private readonly List<DataKey> _dataKeys = new();
+    private DataSourceControl _dataSourceControl;
     private FormViewRow _row;
 
     public object DataSource { get; set; }
+
+    /// <summary>ID of a DataSourceControl on the page (declarative data binding).</summary>
+    public string DataSourceID { get; set; }
 
     public ITemplate ItemTemplate { get; set; }
     public ITemplate EditItemTemplate { get; set; }
@@ -151,10 +155,23 @@ public class FormView : WebControl, INamingContainer
     private List<object> MaterializeData()
     {
         var rows = new List<object>();
+        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
+        {
+            _dataSourceControl = EnsureDataSource();
+            DataSource = _dataSourceControl?.Select();
+        }
         if (DataSource == null) return _materialized ?? rows;
         if (DataSource is IEnumerable source && DataSource is not string)
             foreach (var row in source) rows.Add(row);
         return _materialized = rows;
+    }
+
+    /// <summary>Resolves the DataSourceControl (post-backs restore rows from view state).</summary>
+    private DataSourceControl EnsureDataSource()
+    {
+        if (_dataSourceControl == null && !string.IsNullOrEmpty(DataSourceID))
+            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
+        return _dataSourceControl;
     }
 
     private void Rebuild()
@@ -311,7 +328,17 @@ public class FormView : WebControl, INamingContainer
         ItemUpdating?.Invoke(this, updateArgs);
         if (updateArgs.Cancel) return;
 
-        DataBinder.ApplyValues(_row?.DataItem, updateArgs.NewValues);
+        // Declarative editing: let the data source control run the command.
+        if (EnsureDataSource() is { CanUpdate: true })
+        {
+            _dataSourceControl.Update(updateArgs.Keys, updateArgs.NewValues, updateArgs.OldValues);
+            DataSource = null;
+        }
+        else
+        {
+            DataBinder.ApplyValues(_row?.DataItem, updateArgs.NewValues);
+        }
+
         CurrentMode = FormViewMode.ReadOnly;
         DataBind();
         ItemUpdated?.Invoke(this, EventArgs.Empty);
@@ -327,12 +354,20 @@ public class FormView : WebControl, INamingContainer
         ItemInserting?.Invoke(this, insertArgs);
         if (insertArgs.Cancel) return;
 
-        var type = (_materialized?.FirstOrDefault(i => i != null) ?? _row?.DataItem)?.GetType();
-        if (type != null && type.GetConstructor(Type.EmptyTypes) != null)
+        if (EnsureDataSource() is { CanInsert: true })
         {
-            var instance = Activator.CreateInstance(type);
-            DataBinder.ApplyValues(instance, insertArgs.NewValues);
-            (_materialized ??= new List<object>()).Add(instance);
+            _dataSourceControl.Insert(insertArgs.NewValues);
+            DataSource = null;
+        }
+        else
+        {
+            var type = (_materialized?.FirstOrDefault(i => i != null) ?? _row?.DataItem)?.GetType();
+            if (type != null && type.GetConstructor(Type.EmptyTypes) != null)
+            {
+                var instance = Activator.CreateInstance(type);
+                DataBinder.ApplyValues(instance, insertArgs.NewValues);
+                (_materialized ??= new List<object>()).Add(instance);
+            }
         }
 
         CurrentMode = FormViewMode.ReadOnly;
@@ -350,8 +385,15 @@ public class FormView : WebControl, INamingContainer
         ItemDeleting?.Invoke(this, deleteArgs);
         if (deleteArgs.Cancel) return;
 
-        if (_row?.DataItem != null && _materialized != null)
+        if (EnsureDataSource() is { CanDelete: true })
+        {
+            _dataSourceControl.Delete(deleteArgs.Keys, new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase));
+            DataSource = null;
+        }
+        else if (_row?.DataItem != null && _materialized != null)
+        {
             _materialized.Remove(_row.DataItem);
+        }
 
         DataBind();
         ItemDeleted?.Invoke(this, EventArgs.Empty);

@@ -181,6 +181,8 @@ internal sealed class PageGenerator
             sb.AppendLine($"        this.UICulture = {Quote(page["UICulture"])};");
         if (isPage && page["Trace"] != null)
             sb.AppendLine($"        this.Trace.IsEnabled = {(!string.Equals(page["Trace"], "false", StringComparison.OrdinalIgnoreCase) ? "true" : "false")};");
+        if (isPage && page["Theme"] != null)
+            sb.AppendLine($"        this.Theme = {Quote(page["Theme"])};");
         if (isPage && page["ErrorPage"] != null)
             sb.AppendLine($"        this.ErrorPage = {Quote(page["ErrorPage"])};");
 
