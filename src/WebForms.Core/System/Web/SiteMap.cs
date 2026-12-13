@@ -40,7 +40,6 @@ public static class SiteMap
         get => CurrentNodeLocal.Value;
         set => CurrentNodeLocal.Value = value;
     }
-
     private static string MapPath()
     {
         var context = HttpContext.Current;

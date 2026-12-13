@@ -49,6 +49,11 @@ public sealed class MachineKeySettings
     public string ValidationKey { get; set; }
 }
 
+public sealed class SessionStateSettings
+{
+    public int TimeoutMinutes { get; set; } = 20;
+}
+
 /// <summary>
 /// Reads web.config. Mirrors <c>System.Web.Configuration.WebConfigurationManager</c>.
 /// </summary>
@@ -64,6 +69,7 @@ public static class WebConfigurationManager
     public static CustomErrorsSettings CustomErrors { get; private set; } = new();
     public static PagesSettings Pages { get; private set; } = new();
     public static MachineKeySettings MachineKey { get; private set; } = new();
+    public static SessionStateSettings SessionState { get; private set; } = new();
 
     /// <summary>Points the configuration system at a web.config file.</summary>
     public static void Initialize(string configFilePath)
@@ -92,6 +98,7 @@ public static class WebConfigurationManager
             var customErrors = new CustomErrorsSettings();
             var pages = new PagesSettings();
             var machineKey = new MachineKeySettings();
+            var sessionState = new SessionStateSettings();
 
             if (File.Exists(_configFilePath))
             {
@@ -139,6 +146,11 @@ public static class WebConfigurationManager
                     var machineKeyNode = systemWeb?.Element("machineKey");
                     if (machineKeyNode != null)
                         machineKey.ValidationKey = (string)machineKeyNode.Attribute("validationKey");
+
+                    var sessionNode = systemWeb?.Element("sessionState");
+                    if (sessionNode != null &&
+                        int.TryParse((string)sessionNode.Attribute("timeout"), out var timeout) && timeout > 0)
+                        sessionState.TimeoutMinutes = timeout;
                 }
                 catch (System.Xml.XmlException)
                 {
@@ -152,6 +164,7 @@ public static class WebConfigurationManager
             CustomErrors = customErrors;
             Pages = pages;
             MachineKey = machineKey;
+            SessionState = sessionState;
             _lastWrite = lastWrite;
         }
     }

@@ -1758,6 +1758,334 @@ public class EndToEndTests : IDisposable
         Assert.NotEqual(stamp1, stamp2);
     }
 
+    [Fact]
+    public void Resource_expressions_resolve_from_resx_files()
+    {
+        var localDir = Path.Combine(_siteRoot, "App_LocalResources");
+        var globalDir = Path.Combine(_siteRoot, "App_GlobalResources");
+        Directory.CreateDirectory(localDir);
+        Directory.CreateDirectory(globalDir);
+
+        File.WriteAllText(Path.Combine(globalDir, "Strings.resx"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <root>
+              <data name="SiteGreeting"><value>global-greeting</value></data>
+            </root>
+            """);
+
+        var physical = WritePage("Res.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Res.aspx.cs" Inherits="MyApp.ResPage" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="L1" runat="server" Text='<%$ Resources:Welcome %>' />
+              <asp:Label ID="L2" runat="server" Text='<%$ Resources:Strings,SiteGreeting %>' />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class ResPage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        // Local resources live next to the page in App_LocalResources.
+        File.WriteAllText(Path.Combine(localDir, "Res.aspx.resx"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <root>
+              <data name="Welcome"><value>local-welcome</value></data>
+            </root>
+            """);
+
+        var (html, _, _) = Execute(physical);
+        Assert.Contains("local-welcome", html);
+        Assert.Contains("global-greeting", html);
+    }
+
+    [Fact]
+    public void UpdatePanel_triggers_and_progress_are_rendered()
+    {
+        var physical = WritePage("Trig.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Trig.aspx.cs" Inherits="MyApp.TrigPage" %>
+            <form id="form1" runat="server">
+              <asp:ScriptManager ID="sm" runat="server" />
+              <asp:Button ID="Outside" runat="server" Text="outside" OnClick="Outside_Click" />
+              <asp:Button ID="Full" runat="server" Text="full" OnClick="Outside_Click" />
+              <asp:UpdatePanel ID="Panel1" runat="server">
+                <Triggers>
+                  <asp:AsyncPostBackTrigger ControlID="Outside" />
+                  <asp:PostBackTrigger ControlID="Full" />
+                </Triggers>
+                <ContentTemplate>
+                  <asp:Label ID="Info" runat="server" Text="ready" />
+                </ContentTemplate>
+              </asp:UpdatePanel>
+              <asp:UpdateProgress ID="Progress" runat="server">
+                <ProgressTemplate><span class="busy">working...</span></ProgressTemplate>
+              </asp:UpdateProgress>
+            </form>
+            """,
+            """
+            using System;
+            using System.Web.UI;
+
+            namespace MyApp
+            {
+                public partial class TrigPage : Page
+                {
+                    protected void Outside_Click(object sender, EventArgs e)
+                    {
+                    }
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        // Progress template is rendered hidden with its marker attribute.
+        Assert.Contains("working...", html);
+        Assert.Contains("data-wfprogress", html);
+
+        // The PostBackTrigger target is in the full-postback list.
+        Assert.Contains("__wfFullPostBack", html);
+        Assert.Matches(@"__wfFullPostBack = \['[^']*Full'\]", html);
+
+        // The async trigger updates the panel from outside its content.
+        var target = Regex.Match(Unescape(html), @"__doPostBack\('([^']*Outside)',''\)").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(target));
+
+        var form = BuildPostBack(html, target);
+        form["__ASYNCPOST"] = "true";
+        var (payload, _, _) = Execute(physical, form, "POST");
+        Assert.StartsWith("{", payload);
+        Assert.Contains("ready", payload);
+    }
+
+    [Fact]
+    public void Cross_page_postback_exposes_previous_page()
+    {
+        var sourcePhysical = WritePage("Source.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Source.aspx.cs" Inherits="MyApp.SourcePage" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="SrcLabel" runat="server" Text="source-data" />
+              <asp:Button ID="Go" runat="server" Text="go" PostBackUrl="~/Target.aspx" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class SourcePage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+        var targetPhysical = WritePage("Target.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Target.aspx.cs" Inherits="MyApp.TargetPage" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class TargetPage : Page
+                {
+                    protected void Page_Load(object sender, System.EventArgs e)
+                    {
+                        var label = PreviousPage?.FindControl("SrcLabel") as Label;
+                        Info.Text = "received:" + (label != null ? label.Text : "nothing");
+                    }
+                }
+            }
+            """);
+
+        // The source page posts to the target page.
+        var (sourceHtml, _, _) = Execute(sourcePhysical);
+        Assert.Contains("action='/Target.aspx'", Unescape(sourceHtml));
+        var previousPageField = Regex.Match(sourceHtml, "name=\"__PREVIOUSPAGE\"[^>]*value=\"([^\"]*)\"").Groups[1].Value;
+        Assert.Equal("/Source.aspx", previousPageField);
+
+        var form = BuildPostBack(sourceHtml, ExtractPostBackTarget(sourceHtml));
+        form["__PREVIOUSPAGE"] = previousPageField;
+
+        var (targetHtml, _, _) = Execute(targetPhysical, form, "POST");
+        Assert.Contains("received:source-data", targetHtml);
+    }
+
+    [Fact]
+    public void Membership_and_CreateUserWizard_register_users()
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), "wf_users_" + Guid.NewGuid().ToString("N") + ".json");
+        System.Web.Security.Membership.StoreFilePath = storePath;
+        try
+        {
+            var physical = WritePage("Register.aspx",
+                """
+                <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Register.aspx.cs" Inherits="MyApp.RegisterPage" %>
+                <form id="form1" runat="server">
+                  <asp:CreateUserWizard ID="Wizard" runat="server" />
+                  <asp:Label ID="Info" runat="server" />
+                </form>
+                """,
+                """
+                namespace MyApp
+                {
+                    public partial class RegisterPage : System.Web.UI.Page
+                    {
+                    }
+                }
+                """);
+
+            string MatchInput(string html, string name) =>
+                Regex.Match(html, "name=\"([^\"]*" + name + ")\"").Groups[1].Value;
+
+            var (html1, _, _) = Execute(physical);
+            var target = Regex.Match(Unescape(html1), @"__doPostBack\('([^']*CreateUserButton)',''\)").Groups[1].Value;
+            Assert.False(string.IsNullOrEmpty(target));
+
+            var form = BuildPostBack(html1, target);
+            form[MatchInput(html1, "UserName")] = "newuser";
+            form[MatchInput(html1, "Email")] = "new@example.com";
+            form[MatchInput(html1, "Password")] = "p@ss";
+            form[MatchInput(html1, "ConfirmPassword")] = "p@ss";
+
+            var (html2, _, _) = Execute(physical, form, "POST");
+            Assert.Contains("newuser", html2);
+
+            Assert.True(System.Web.Security.Membership.UserExists("newuser"));
+            Assert.True(System.Web.Security.Membership.ValidateUser("newuser", "p@ss"));
+            Assert.False(System.Web.Security.Membership.ValidateUser("newuser", "wrong"));
+        }
+        finally
+        {
+            System.Web.Security.Membership.StoreFilePath = null;
+            try { File.Delete(storePath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Error_log_records_page_exceptions()
+    {
+        var logPath = Path.Combine(Path.GetTempPath(), "wf_errors_" + Guid.NewGuid().ToString("N") + ".log");
+        System.Web.WebFormsErrorLog.LogFilePath = logPath;
+        try
+        {
+            File.WriteAllText(Path.Combine(_siteRoot, "Boom.aspx"),
+                """
+                <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Boom.aspx.cs" Inherits="MyApp.BoomPage" %>
+                <form id="form1" runat="server"></form>
+                """);
+            File.WriteAllText(Path.Combine(_siteRoot, "Boom.aspx.cs"),
+                """
+                using System;
+                using System.Web.UI;
+
+                namespace MyApp
+                {
+                    public partial class BoomPage : Page
+                    {
+                        protected void Page_Load(object sender, EventArgs e)
+                        {
+                            throw new InvalidOperationException("boom-message");
+                        }
+                    }
+                }
+                """);
+
+            await ExecuteViaHost("/Boom.aspx");
+
+            Assert.True(File.Exists(logPath));
+            var log = File.ReadAllText(logPath);
+            Assert.Contains("boom-message", log);
+            Assert.Contains("InvalidOperationException", log);
+        }
+        finally
+        {
+            System.Web.WebFormsErrorLog.LogFilePath = null;
+            try { File.Delete(logPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void Session_End_fires_for_idle_sessions()
+    {
+        var ended = 0;
+        void Handler(object sender, EventArgs e) => ended++;
+        System.Web.HttpApplication.Instance ??= (System.Web.HttpApplication)System.Activator.CreateInstance(
+            typeof(System.Web.HttpApplication));
+        System.Web.HttpApplication.Instance.GetType().GetEvent("SessionEnd")
+            .AddEventHandler(System.Web.HttpApplication.Instance,
+                (EventHandler)Handler);
+
+        try
+        {
+            System.Web.SessionStateTracker.Touch("idle-session");
+            System.Web.SessionStateTracker.Touch("fresh-session");
+            Assert.True(System.Web.SessionStateTracker.TrackedSessions >= 2);
+
+            // Sweep with a zero timeout ends every session.
+            System.Web.SessionStateTracker.Sweep(TimeSpan.Zero);
+            Assert.True(ended >= 2);
+
+            System.Web.SessionStateTracker.Touch("kept-session");
+            System.Web.SessionStateTracker.Sweep(TimeSpan.FromMinutes(10));
+            Assert.Equal(1, System.Web.SessionStateTracker.TrackedSessions);
+        }
+        finally
+        {
+            System.Web.HttpApplication.Instance.GetType().GetEvent("SessionEnd")
+                .RemoveEventHandler(System.Web.HttpApplication.Instance, (EventHandler)Handler);
+            System.Web.SessionStateTracker.Sweep(TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    public void Rendered_markup_keeps_accessibility_attributes()
+    {
+        var physical = WritePage("A11y.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="A11y.aspx.cs" Inherits="MyApp.A11yPage" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Prompt" runat="server" Text="Your name:" AssociatedControlID="NameBox" />
+              <asp:TextBox ID="NameBox" runat="server" />
+              <asp:Image ID="Logo" runat="server" ImageUrl="~/logo.png" AlternateText="Company logo" />
+              <asp:Button ID="Go" runat="server" Text="Go" OnClick="Go_Click" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class A11yPage : System.Web.UI.Page
+                {
+                    protected void Go_Click(object sender, System.EventArgs e)
+                    {
+                    }
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        // Labels are associated with their inputs...
+        var textBoxClient = Regex.Match(html, "name=\"([^\"]*NameBox)\"").Groups[1].Value.Replace('$', '_');
+        Assert.Contains($"for=\"{textBoxClient}\"", html);
+
+        // ...images have alt text...
+        Assert.Contains("alt=\"Company logo\"", html);
+
+        // ...inputs and buttons expose name/id and a visible value.
+        Assert.Contains("value=\"Go\"", html);
+    }
+
     private string WritePage(string name, string markup, string codebehind)
     {
         var physical = Path.Combine(_siteRoot, name);

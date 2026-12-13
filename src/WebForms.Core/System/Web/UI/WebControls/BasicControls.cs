@@ -28,6 +28,23 @@ public class Label : WebControl
         set => ViewState["Text"] = value;
     }
 
+    /// <summary>Control this label is associated with (renders a <c>for</c> attribute).</summary>
+    public string AssociatedControlID
+    {
+        get => (string)ViewState["AssociatedControlID"] ?? "";
+        set => ViewState["AssociatedControlID"] = value;
+    }
+
+    protected override void AddAttributesToRender(HtmlTextWriter writer)
+    {
+        base.AddAttributesToRender(writer);
+        if (!string.IsNullOrEmpty(AssociatedControlID))
+        {
+            var target = Page?.FindControl(AssociatedControlID);
+            writer.AddAttribute("for", target?.ClientID ?? AssociatedControlID);
+        }
+    }
+
     protected internal override void RenderContents(HtmlTextWriter writer)
     {
         writer.WriteEncodedText(Text);
@@ -166,6 +183,13 @@ public class Button : WebControl, IPostBackEventHandler, IButtonControl
         set => ViewState["OnClientClick"] = value;
     }
 
+    /// <summary>Posts the form to another page (cross-page post-back).</summary>
+    public string PostBackUrl
+    {
+        get => (string)ViewState["PostBackUrl"] ?? "";
+        set => ViewState["PostBackUrl"] = value;
+    }
+
     public event EventHandler Click;
     public event CommandEventHandler Command;
 
@@ -174,7 +198,8 @@ public class Button : WebControl, IPostBackEventHandler, IButtonControl
         base.AddAttributesToRender(writer);
         writer.AddAttribute("name", UniqueID);
         writer.AddAttribute("value", Text);
-        writer.AddAttribute("onclick", ClientScriptHelper.BuildPostBackHandler(this, OnClientClick));
+        writer.AddAttribute("onclick",
+            ClientScriptHelper.BuildPostBackHandler(this, OnClientClick, PostBackUrl));
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -230,6 +255,13 @@ public class LinkButton : WebControl, IPostBackEventHandler, IButtonControl
         set => ViewState["CommandArgument"] = value;
     }
 
+    /// <summary>Posts the form to another page (cross-page post-back).</summary>
+    public string PostBackUrl
+    {
+        get => (string)ViewState["PostBackUrl"] ?? "";
+        set => ViewState["PostBackUrl"] = value;
+    }
+
     public event EventHandler Click;
     public event CommandEventHandler Command;
 
@@ -237,7 +269,7 @@ public class LinkButton : WebControl, IPostBackEventHandler, IButtonControl
     {
         base.AddAttributesToRender(writer);
         writer.AddAttribute("href",
-            ClientScriptHelper.BuildPostBackHref(this));
+            ClientScriptHelper.BuildPostBackHref(this, PostBackUrl));
     }
 
     protected internal override void Render(HtmlTextWriter writer)
@@ -742,11 +774,13 @@ public class ListBox : ListControl
 /// <summary>Builds client-side post-back script for buttons and links.</summary>
 internal static class ClientScriptHelper
 {
-    public static string BuildPostBackHandler(IButtonControl button, string onClientClick)
+    public static string BuildPostBackHandler(IButtonControl button, string onClientClick, string postBackUrl = null)
     {
         var control = (Control)button;
         var script = "";
         if (!string.IsNullOrEmpty(onClientClick)) script += onClientClick + ";";
+        if (!string.IsNullOrEmpty(postBackUrl))
+            script += $"document.forms[0].action='{ResolvePostBackUrl(postBackUrl)}';";
         if (button.CausesValidation)
             script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate(" +
                 BaseValidator.ToJsStringPublic(button.ValidationGroup ?? "") + ")) return false; } ";
@@ -754,14 +788,19 @@ internal static class ClientScriptHelper
         return script;
     }
 
-    public static string BuildPostBackHref(IButtonControl button)
+    public static string BuildPostBackHref(IButtonControl button, string postBackUrl = null)
     {
         var control = (Control)button;
         var script = "";
+        if (!string.IsNullOrEmpty(postBackUrl))
+            script += $"document.forms[0].action='{ResolvePostBackUrl(postBackUrl)}';";
         if (button.CausesValidation)
             script += "if (typeof(Page_ClientValidate) == 'function') { if (!Page_ClientValidate(" +
                 BaseValidator.ToJsStringPublic(button.ValidationGroup ?? "") + ")) return false; } ";
         script += $"__doPostBack('{control.UniqueID}','');return false;";
         return "javascript:" + script;
     }
+
+    private static string ResolvePostBackUrl(string url) =>
+        url.StartsWith("~/", StringComparison.Ordinal) ? url[1..] : url;
 }

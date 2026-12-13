@@ -41,6 +41,9 @@ internal sealed class AttributeSegment
     public bool IsExpression => Expression != null;
     public bool HtmlEncode { get; set; }
     public bool IsDataBind { get; set; }
+
+    /// <summary>True for &lt;%$ Resources:... %&gt; expressions (evaluated at construct time).</summary>
+    public bool IsResourceExpression { get; set; }
 }
 
 internal sealed class AttributeValue
@@ -247,6 +250,11 @@ internal static class AspxParser
         else if (raw.StartsWith("<%--", StringComparison.Ordinal))
         {
             // Server comment: ignored.
+        }
+        else if (raw.StartsWith("<%$", StringComparison.Ordinal))
+        {
+            // <%$ Resources:Key %> / <%$ Resources:File,Key %>
+            document.Content.Add(new ExpressionNode(CompileResourceExpression(body[1..]), htmlEncode: true));
         }
         else if (raw.StartsWith("<%=", StringComparison.Ordinal))
         {
@@ -502,6 +510,29 @@ internal static class AspxParser
         return value;
     }
 
+    /// <summary>
+    /// Compiles a &lt;%$ Resources:... %&gt; expression into a C# expression
+    /// (local: Resources:Key; global: Resources:File,Key).
+    /// </summary>
+    internal static string CompileResourceExpression(string body)
+    {
+        var text = body.Trim();
+        var colon = text.IndexOf(':');
+        var kind = colon < 0 ? "" : text[..colon].Trim();
+        var rest = colon < 0 ? text : text[(colon + 1)..].Trim();
+
+        if (!string.Equals(kind, "Resources", StringComparison.OrdinalIgnoreCase))
+            return "global::System.Convert.ToString(\"[unknown expression: " + text.Replace("\"", "\\\"") + "]\")";
+
+        var comma = rest.IndexOf(',');
+        return comma < 0
+            ? $"this.GetLocalResourceObject({QuoteLiteral(rest.Trim())})"
+            : $"this.GetGlobalResourceObject({QuoteLiteral(rest[..comma].Trim())}, {QuoteLiteral(rest[(comma + 1)..].Trim())})";
+    }
+
+    private static string QuoteLiteral(string value) =>
+        "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
     /// <summary>Splits text around &lt;% ... %&gt; constructs.</summary>
     internal static List<AttributeSegment> SplitSegments(string text, bool treatAsDataBind)
     {
@@ -534,6 +565,12 @@ internal static class AspxParser
             var body = raw.Length >= 4 ? raw[2..^2] : "";
             if (raw.StartsWith("<%#", StringComparison.Ordinal))
                 segments.Add(new AttributeSegment { Expression = body[1..], IsDataBind = true });
+            else if (raw.StartsWith("<%$", StringComparison.Ordinal))
+                segments.Add(new AttributeSegment
+                {
+                    Expression = CompileResourceExpression(body[1..]),
+                    IsResourceExpression = true,
+                });
             else if (raw.StartsWith("<%=", StringComparison.Ordinal))
                 segments.Add(new AttributeSegment { Expression = body[1..], HtmlEncode = false });
             else if (raw.StartsWith("<%:", StringComparison.Ordinal))

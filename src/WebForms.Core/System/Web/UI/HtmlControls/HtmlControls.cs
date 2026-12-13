@@ -130,6 +130,7 @@ public class HtmlForm : HtmlControl
         WriteHiddenField(writer, "__EVENTARGUMENT", "");
         WriteHiddenField(writer, "__VIEWSTATE", page?.RenderedViewState ?? "");
         WriteHiddenField(writer, "__EVENTVALIDATION", page?.RenderedEventValidation ?? "");
+        WriteHiddenField(writer, "__PREVIOUSPAGE", page?.Request.Path ?? "");
 
         writer.Write(PostBackScript);
     }
@@ -176,8 +177,18 @@ public abstract class HtmlInputControl : HtmlControl
         set => Attributes["value"] = value;
     }
 
+    /// <summary>Posts back automatically when the value changes.</summary>
+    public bool AutoPostBack
+    {
+        get => ViewState["AutoPostBack"] is bool b && b;
+        set => ViewState["AutoPostBack"] = value;
+    }
+
     protected internal override void Render(HtmlTextWriter writer)
     {
+        if (AutoPostBack)
+            writer.AddAttribute("onchange",
+                $"javascript:setTimeout('__doPostBack(\\'{UniqueID}\\',\\'\\')', 0)");
         AddAttributesToRender(writer);
         writer.RenderSelfClosingTag("input");
     }

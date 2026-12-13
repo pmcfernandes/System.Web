@@ -127,6 +127,7 @@ $d10 = [System.Net.WebUtility]::HtmlDecode($r10.Html)
 Check "HTTP 200" ($r10.Code -eq "200")
 Check "user controls rendered" ($d10 -match "Counter A" -and $d10 -match "Counter B" -and $d10 -match "Reusable UI")
 Check "post-back links inside controls" ($r10.Html -match "__doPostBack")
+Check "custom composite control (StarRating)" ($d10 -match "star-rating")
 
 Write-Output "== POST /Controls.aspx (counter + custom events) =="
 $dec10 = [System.Net.WebUtility]::HtmlDecode($r10.Html)
@@ -261,6 +262,11 @@ Write-Output "== Theme page (/Theme.aspx) =="
 $r23 = Get-Html "/Theme.aspx"
 Check "HTTP 200" ($r23.Code -eq "200")
 Check "skins override markup colors" ($r23.Html -match "#000080" -and $r23.Html -match "This label is themed navy")
+
+Write-Output "== GET /Register.aspx (CreateUserWizard) =="
+$r24 = Get-Html "/Register.aspx"
+Check "HTTP 200" ($r24.Code -eq "200")
+Check "create-user wizard rendered" ($r24.Html -match "Confirm password" -and $r24.Html -match "Create User")
 
 Write-Output "== GET / (default document) =="
 $r9 = Get-Html "/"

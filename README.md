@@ -41,8 +41,10 @@ namespace WebFormsSite
 |---|---|
 | `src/WebForms.Core` | The framework (`System.Web.*` namespaces, compiler, hosting) |
 | `samples/WebFormsSite` | Sample site (master page, data binding, validation) |
-| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (29 tests) |
+| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (51 tests) |
 | `tests/smoke-test.ps1` | HTTP smoke test against the running sample site |
+| `tests/load-test.ps1` | Simple load test (cold/warm latency + throughput) |
+| `docs/` | [Custom controls](docs/custom-controls.md), [Migration from ASP.NET 4.0](docs/migration-aspnet4.md), [API reference](docs/api-reference.md) |
 
 ## Running
 
@@ -54,8 +56,9 @@ dotnet run --project samples/WebFormsSite
 Tests:
 
 ```bash
-dotnet test tests/WebForms.Core.Tests          # 29 unit + end-to-end tests
+dotnet test tests/WebForms.Core.Tests          # 51 unit + end-to-end tests
 pwsh tests/smoke-test.ps1                      # HTTP smoke test (site must be running)
+pwsh tests/load-test.ps1                       # load test (site must be running)
 ```
 
 ## Using it in an application
@@ -306,6 +309,24 @@ when files change.
 `ValidationGroup` on validators, `ValidationSummary` and buttons/links
 (`IButtonControl`): clicking a button validates only its group, on the server
 and in the client-side `Page_ClientValidate(group)`.
+
+### More classic features
+
+- **Cross-page post-backs**: `PostBackUrl` on buttons/links; the target page
+  reads `PreviousPage` (state restored).
+- **Resources**: `<%$ Resources:Key %>` (App_LocalResources) and
+  `<%$ Resources:File,Key %>` (App_GlobalResources).
+- **Membership**: file-backed `Membership` store, `CreateUserWizard`, and the
+  `Login` control falls back to `Membership.ValidateUser` when no
+  `OnAuthenticate` handler is attached.
+- **UpdatePanel triggers**: `AsyncPostBackTrigger`/`PostBackTrigger` and
+  `UpdateProgress` progress templates.
+- **Custom controls**: `CompositeControl` with `CreateChildControls`;
+  `Label.AssociatedControlID`, `HtmlInputControl.AutoPostBack`,
+  `Request.Browser`.
+- **Production**: `WebFormsErrorLog` (JSON-lines error log +
+  `ErrorLogged` hook), session tracking with `Session_End` and
+  `<sessionState timeout="..." />`.
 
 ### View state and post-back
 

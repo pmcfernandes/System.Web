@@ -1,5 +1,6 @@
 using System;
 using System.Web.UI;
+using WebFormsSite.Controls;
 using WebFormsSite.UserControls;
 
 namespace WebFormsSite
@@ -20,6 +21,11 @@ namespace WebFormsSite
         protected void Card1_Selected(object sender, EventArgs e)
         {
             Info.Text = "Card1 was selected at " + DateTime.Now.ToString("HH:mm:ss") + ".";
+        }
+
+        protected void Stars_RatingChanged(object sender, EventArgs e)
+        {
+            Info.Text = "You rated " + ((StarRating)sender).Rating + " stars!";
         }
     }
 }

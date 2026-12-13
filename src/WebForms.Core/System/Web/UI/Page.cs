@@ -31,6 +31,14 @@ public abstract class TemplateControl : Control
     public void RegisterContentTemplate(string contentPlaceHolderId, ITemplate template) =>
         ContentTemplates[contentPlaceHolderId] = template;
 
+    /// <summary>Resolves a local resource (&lt;%$ Resources:Key %&gt;, App_LocalResources).</summary>
+    protected object GetLocalResourceObject(string key) =>
+        ResourceStore.GetLocal(Page?.Request?.PhysicalPath, key);
+
+    /// <summary>Resolves a global resource (&lt;%$ Resources:File,Key %&gt;, App_GlobalResources).</summary>
+    protected object GetGlobalResourceObject(string classKey, string key) =>
+        ResourceStore.GetGlobal(HttpContext.Current?.SiteRoot, classKey, key);
+
     /// <summary>
     /// Creates the master page of this template control, installs the
     /// registered content templates into its placeholders and recurses for
@@ -147,6 +155,45 @@ public class Page : TemplateControl
 
     /// <summary>Theme name (App_Theme/{Theme}/*.skin), set from the page directive.</summary>
     public string Theme { get; set; }
+
+    private Page _previousPage;
+    private bool _previousPageResolved;
+
+    /// <summary>
+    /// The page that posted to this page through a cross-page post-back
+    /// (PostBackUrl), with its state restored.
+    /// </summary>
+    public Page PreviousPage
+    {
+        get
+        {
+            if (!_previousPageResolved)
+            {
+                _previousPageResolved = true;
+                _previousPage = LoadPreviousPage();
+            }
+            return _previousPage;
+        }
+    }
+
+    private Page LoadPreviousPage()
+    {
+        var sourcePath = Request.Form["__PREVIOUSPAGE"];
+        if (string.IsNullOrEmpty(sourcePath) ||
+            string.Equals(sourcePath, Request.Path, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var physical = _context.Server.MapPath(sourcePath);
+        if (!File.Exists(physical)) return null;
+
+        var compiled = WebForms.Compilation.PageCompiler.GetPage(sourcePath, physical);
+        var previous = (Page)Activator.CreateInstance(compiled.PageType);
+        previous.MasterChain = compiled.MasterTypes;
+        previous._context = _context;
+        previous.ConstructFramework();
+        previous.RestoreState(Request.Form["__VIEWSTATE"]);
+        return previous;
+    }
 
     /// <summary>The compiled types of the master page chain (page's master, its master, ...).</summary>
     internal List<Type> MasterChain { get; set; }

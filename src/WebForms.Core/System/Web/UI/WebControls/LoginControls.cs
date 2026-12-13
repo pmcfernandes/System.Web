@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Web.Security;
 
 namespace System.Web.UI.WebControls;
@@ -80,7 +81,10 @@ public class Login : WebControl, INamingContainer
     private void LoginButton_Click(object sender, EventArgs e)
     {
         var args = new AuthenticateEventArgs(_userNameBox.Text, _passwordBox.Text);
-        Authenticate?.Invoke(this, args);
+        if (Authenticate != null)
+            Authenticate.Invoke(this, args);
+        else
+            args.Authenticated = Membership.ValidateUser(args.UserName, args.Password);
 
         if (args.Authenticated)
         {
@@ -160,5 +164,93 @@ public class LoginStatus : WebControl, INamingContainer
         writer.RenderBeginTag("a");
         writer.WriteEncodedText(LoginText);
         writer.RenderEndTag();
+    }
+}
+
+/// <summary>
+/// User registration wizard backed by <see cref="Membership"/>. Mirrors the
+/// classic <c>CreateUserWizard</c> control.
+/// </summary>
+public class CreateUserWizard : WebControl, INamingContainer
+{
+    private TextBox _userNameBox;
+    private TextBox _emailBox;
+    private TextBox _passwordBox;
+    private TextBox _confirmBox;
+    private Label _failure;
+
+    public string UserName => _userNameBox?.Text ?? "";
+    public string Email => _emailBox?.Text ?? "";
+
+    /// <summary>Page to continue to after the user is created.</summary>
+    public string ContinueDestinationPageUrl { get; set; }
+
+    public string CreateButtonText { get; set; } = "Create User";
+    public string PasswordRegularExpressionErrorMessage { get; set; } = "The passwords do not match.";
+    public bool RequireEmail { get; set; }
+
+    /// <summary>Raised before the user is created (set e.Cancel to stop).</summary>
+    public event CancelEventHandler CreatingUser;
+
+    /// <summary>Raised after the user is created.</summary>
+    public event EventHandler CreatedUser;
+
+    protected override string TagName => "div";
+
+    protected internal override void OnInit(EventArgs e)
+    {
+        base.OnInit(e);
+
+        _userNameBox = new TextBox { ID = "UserName" };
+        _emailBox = new TextBox { ID = "Email" };
+        _passwordBox = new TextBox { ID = "Password", TextMode = TextBoxMode.Password };
+        _confirmBox = new TextBox { ID = "ConfirmPassword", TextMode = TextBoxMode.Password };
+        var createButton = new Button { ID = "CreateUserButton", Text = CreateButtonText, CausesValidation = false };
+        createButton.Click += CreateButton_Click;
+        _failure = new Label { ID = "Failure", ForeColor = Color.Red };
+
+        Controls.Add(new LiteralControl("<div class=\"wf-login-field\">User name: "));
+        Controls.Add(_userNameBox);
+        Controls.Add(new LiteralControl("</div><div class=\"wf-login-field\">Email: "));
+        Controls.Add(_emailBox);
+        Controls.Add(new LiteralControl("</div><div class=\"wf-login-field\">Password: "));
+        Controls.Add(_passwordBox);
+        Controls.Add(new LiteralControl("</div><div class=\"wf-login-field\">Confirm password: "));
+        Controls.Add(_confirmBox);
+        Controls.Add(new LiteralControl("</div><div class=\"wf-login-field\">"));
+        Controls.Add(createButton);
+        Controls.Add(new LiteralControl("</div>"));
+        Controls.Add(_failure);
+    }
+
+    private void CreateButton_Click(object sender, EventArgs e)
+    {
+        if (_passwordBox.Text != _confirmBox.Text)
+        {
+            _failure.Text = PasswordRegularExpressionErrorMessage;
+            return;
+        }
+
+        if (RequireEmail && string.IsNullOrWhiteSpace(_emailBox.Text))
+        {
+            _failure.Text = "An email address is required.";
+            return;
+        }
+
+        var cancelArgs = new CancelEventArgs();
+        CreatingUser?.Invoke(this, cancelArgs);
+        if (cancelArgs.Cancel) return;
+
+        var user = Membership.CreateUser(_userNameBox.Text, _passwordBox.Text, _emailBox.Text);
+        if (user == null)
+        {
+            _failure.Text = "The user name is already taken.";
+            return;
+        }
+
+        CreatedUser?.Invoke(this, EventArgs.Empty);
+
+        if (!string.IsNullOrEmpty(ContinueDestinationPageUrl))
+            Page?.Response.Redirect(ResolveUrl(ContinueDestinationPageUrl));
     }
 }

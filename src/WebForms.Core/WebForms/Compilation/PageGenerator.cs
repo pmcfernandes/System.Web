@@ -528,6 +528,22 @@ internal sealed class PageGenerator
 
             if (value.HasExpression)
             {
+                // Resource expressions (<%$ Resources:... %>) evaluate once at
+                // construct time instead of at DataBind.
+                if (value.IsSingleExpression && value.Segments[0].IsResourceExpression)
+                {
+                    var resourceMapping = ControlTypeResolver.MapAttribute(resolved, name);
+                    var resourceExpression = value.SingleExpression.Trim();
+                    if (resourceMapping.Kind == AttributeKind.Property)
+                        sb.AppendLine($"        global::System.Web.UI.ControlPropertySetter.Set({variable}, {Quote(resourceMapping.TargetName)}, (object)({resourceExpression}));");
+                    else if (resourceMapping.Kind == AttributeKind.HtmlAttribute)
+                        sb.AppendLine($"        global::System.Web.UI.ControlPropertySetter.AddAttribute({variable}, {Quote(resourceMapping.TargetName)}, global::System.Convert.ToString({resourceExpression}));");
+                    else
+                        throw new HttpException(
+                            $"Attribute '{name}' does not support resource expressions (page '{_options.VirtualPath}').");
+                    continue;
+                }
+
                 EmitDataBinding(variable, resolved, name, value, sb);
                 continue;
             }

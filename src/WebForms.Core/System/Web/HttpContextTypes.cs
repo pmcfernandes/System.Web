@@ -24,6 +24,47 @@ public sealed class RequestEndedException : Exception
     public RequestEndedException() : base("The request was ended by the application.") { }
 }
 
+/// <summary>Browser capability information (subset of <c>HttpBrowserCapabilities</c>).</summary>
+public sealed class HttpBrowserCapabilities
+{
+    internal HttpBrowserCapabilities(string userAgent)
+    {
+        var agent = userAgent ?? "";
+
+        if (agent.Contains("Edg/", StringComparison.OrdinalIgnoreCase)) Browser = "Edge";
+        else if (agent.Contains("OPR/", StringComparison.OrdinalIgnoreCase)) Browser = "Opera";
+        else if (agent.Contains("Chrome/", StringComparison.OrdinalIgnoreCase)) Browser = "Chrome";
+        else if (agent.Contains("Firefox/", StringComparison.OrdinalIgnoreCase)) Browser = "Firefox";
+        else if (agent.Contains("Safari/", StringComparison.OrdinalIgnoreCase)) Browser = "Safari";
+        else if (agent.Contains("MSIE", StringComparison.OrdinalIgnoreCase)) Browser = "IE";
+
+        var marker = Browser switch
+        {
+            "Edge" => "Edg/",
+            "Opera" => "OPR/",
+            "IE" => "MSIE ",
+            _ => Browser + "/",
+        };
+        var index = agent.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (index >= 0)
+        {
+            var start = index + marker.Length;
+            var end = start;
+            while (end < agent.Length && (char.IsDigit(agent[end]) || agent[end] == '.')) end++;
+            Version = agent[start..end];
+        }
+
+        IsMobileDevice = agent.Contains("Mobile", StringComparison.OrdinalIgnoreCase) ||
+                         agent.Contains("Android", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public string Browser { get; } = "Unknown";
+    public string Version { get; } = "";
+    public string Type => Browser;
+    public bool IsMobileDevice { get; }
+    public bool IsTablet => false;
+}
+
 /// <summary>Represents an HTTP cookie.</summary>
 public sealed class HttpCookie
 {
@@ -83,6 +124,11 @@ public sealed class HttpRequest
     public string UserAgent => _request.Headers.UserAgent.ToString();
     public string UserHostAddress => _request.HttpContext.Connection.RemoteIpAddress?.ToString();
     public string HttpMethodRaw => _request.Method;
+
+    private HttpBrowserCapabilities _browser;
+
+    /// <summary>Browser capability information parsed from the user agent.</summary>
+    public HttpBrowserCapabilities Browser => _browser ??= new HttpBrowserCapabilities(UserAgent);
 
     public NameValueCollection QueryString =>
         _query ??= ToCollection(_request.Query);
@@ -252,6 +298,9 @@ public sealed class HttpSessionState
     public void Clear() => _session?.Clear();
     public IEnumerable<string> Keys => _session?.Keys ?? Array.Empty<string>();
     public bool IsAvailable => _session != null;
+
+    /// <summary>The underlying session identifier.</summary>
+    public string SessionID => _session?.Id;
 }
 
 /// <summary>Application-wide state storage. Mirrors <c>System.Web.HttpApplicationState</c>.</summary>

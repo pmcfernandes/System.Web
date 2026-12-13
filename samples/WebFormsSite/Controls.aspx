@@ -3,6 +3,7 @@
 
 <%@ Register TagPrefix="uc" TagName="Counter" Src="~/UserControls/Counter.ascx" %>
 <%@ Register TagPrefix="uc" TagName="InfoCard" Src="~/UserControls/InfoCard.ascx" %>
+<%@ Register TagPrefix="demo" Namespace="WebFormsSite.Controls" %>
 
 <asp:Content ID="Content1" ContentPlaceHolderID="MainContent" runat="server">
     <h2>User Controls (.ascx)</h2>
@@ -24,4 +25,11 @@
         OnCardSelected="Card1_Selected" />
     <uc:InfoCard ID="Card2" runat="server" Heading="Isolated state"
         Body="Every instance has its own view state and event handlers." />
+
+    <h3>Custom composite control (StarRating)</h3>
+    <p>
+        <code>StarRating</code> derives from <code>CompositeControl</code> and
+        is registered by namespace. Click the stars:
+        <demo:StarRating ID="Stars" runat="server" MaxStars="5" OnRatingChanged="Stars_RatingChanged" />
+    </p>
 </asp:Content>

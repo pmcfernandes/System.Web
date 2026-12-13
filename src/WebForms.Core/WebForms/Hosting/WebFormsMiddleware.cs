@@ -91,6 +91,9 @@ internal static class PageExecutor
                 application.RaiseSessionStart();
             }
 
+            if (webContext.Session.IsAvailable)
+                System.Web.SessionStateTracker.Touch(webContext.Session.SessionID);
+
             var page = (System.Web.UI.Page)Activator.CreateInstance(compiled.PageType);
             page.MasterChain = compiled.MasterTypes;
             page.ProcessRequest(webContext);
@@ -118,6 +121,7 @@ internal static class PageExecutor
         }
         catch (Exception ex)
         {
+            System.Web.WebFormsErrorLog.Log(ex, virtualPath);
             await HandleErrorAsync(coreContext, webContext, ex);
         }
     }
@@ -266,6 +270,7 @@ public static class WebFormsAppExtensions
         PageCompiler.Configure(siteRoot);
         System.Web.Configuration.WebConfigurationManager.Initialize(
             Path.Combine(siteRoot, "web.config"));
+        System.Web.WebFormsEnvironment.SiteRootPath = siteRoot;
 
         // Global.asax: application events (Application_Start, ...).
         System.Web.HttpApplication.Instance = PageCompiler.GetApplication(siteRoot);
