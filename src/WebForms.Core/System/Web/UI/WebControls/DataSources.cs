@@ -419,9 +419,7 @@ public class SqlDataSource : DataSourceControl
     }
 
     private static readonly System.Text.RegularExpressions.Regex ParameterRegex =
-        new(@"@[\w]+", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    private DbConnection CreateConnection()
+        new(@"@[\w]+", System.Text.RegularExpressions.RegexOptions.Compiled);    private DbConnection CreateConnection()
     {
         DbProviderFactory factory = null;
         try
@@ -461,5 +459,55 @@ public class SqlDataSource : DataSourceControl
 
         connection.ConnectionString = ConnectionString;
         return connection;
+    }
+}
+
+// ------------------------------------------------------------------
+// XmlDataSource
+// ------------------------------------------------------------------
+
+/// <summary>A read-only view over an XML element (XmlDataSource row).</summary>
+public class XmlNodeView
+{
+    private readonly System.Xml.Linq.XElement _element;
+
+    public XmlNodeView(System.Xml.Linq.XElement element) => _element = element;
+
+    public string Name => _element.Name.LocalName;
+    public string Text => _element.Value;
+
+    /// <summary>Element attributes (DataTextField="@id" style access).</summary>
+    public Dictionary<string, string> Attributes =>
+        _element.Attributes().ToDictionary(a => a.Name.LocalName, a => a.Value);
+
+    public List<XmlNodeView> ChildNodes =>
+        _element.Elements().Select(e => new XmlNodeView(e)).ToList();
+}
+
+/// <summary>
+/// Exposes an XML file as hierarchical data (like <c>XmlDataSource</c>).
+/// Rows are <see cref="XmlNodeView"/> elements; use "@attribute" field names
+/// for attribute binding.
+/// </summary>
+public class XmlDataSource : DataSourceControl
+{
+    /// <summary>Path to the XML file ("~/Data/file.xml" or a physical path).</summary>
+    public string DataFile { get; set; }
+
+    protected override IEnumerable ExecuteSelect()
+    {
+        if (string.IsNullOrEmpty(DataFile))
+            throw new HttpException("XmlDataSource: DataFile is required.");
+
+        var path = DataFile.StartsWith("~/", StringComparison.Ordinal)
+            ? Page?.Server.MapPath(DataFile)
+            : DataFile;
+
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            throw new HttpException($"XmlDataSource: file '{DataFile}' was not found.");
+
+        var document = System.Xml.Linq.XDocument.Load(path);
+        return document.Root?.Elements().Select(e => new XmlNodeView(e)).ToList()
+               ?? new List<XmlNodeView>();
     }
 }

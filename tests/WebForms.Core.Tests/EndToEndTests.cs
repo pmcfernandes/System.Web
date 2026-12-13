@@ -2086,6 +2086,342 @@ public class EndToEndTests : IDisposable
         Assert.Contains("value=\"Go\"", html);
     }
 
+    [Fact]
+    public void TreeView_renders_selects_and_toggles_nodes()
+    {
+        var physical = WritePage("Tree.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Tree.aspx.cs" Inherits="MyApp.TreePage" %>
+            <form id="form1" runat="server">
+              <asp:TreeView ID="Tree" runat="server" OnSelectedNodeChanged="Tree_Selected">
+                <Nodes>
+                  <asp:TreeNode Text="Root" Value="r">
+                    <asp:TreeNode Text="ChildA" Value="a" />
+                    <asp:TreeNode Text="ChildB" Value="b" Expanded="false">
+                      <asp:TreeNode Text="Grand" Value="g" />
+                    </asp:TreeNode>
+                  </asp:TreeNode>
+                </Nodes>
+              </asp:TreeView>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class TreePage : Page
+                {
+                    protected void Tree_Selected(object source, TreeNodeEventArgs e)
+                    {
+                        Info.Text = "selected:" + e.Node.Text;
+                    }
+                }
+            }
+            """);
+
+        // 1. Nested markup nodes render; collapsed branch is hidden.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains(">Root<", html1);
+        Assert.Contains(">ChildA<", html1);
+        Assert.DoesNotContain(">Grand<", html1);
+
+        // 2. Toggle "ChildB" (path 0:1) expands its children.
+        var toggle = Regex.Match(Unescape(html1),
+            @"__doPostBack\('([^']*)','toggle:0:1'\)").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(toggle));
+        var toggleForm = BuildPostBack(html1, toggle);
+        toggleForm["__EVENTARGUMENT"] = "toggle:0:1";
+        var (html2, _, _) = Execute(physical, toggleForm, "POST");
+        Assert.Contains(">Grand<", html2);
+
+        // 3. Select "ChildA" (path 0:0) raises SelectedNodeChanged.
+        var select = Regex.Match(Unescape(html1),
+            @"__doPostBack\('([^']*)','select:0:0'\)").Groups[1].Value;
+        var selectForm = BuildPostBack(html1, select);
+        selectForm["__EVENTARGUMENT"] = "select:0:0";
+        var (html3, _, _) = Execute(physical, selectForm, "POST");
+        Assert.Contains("selected:ChildA", html3);
+    }
+
+    [Fact]
+    public void MultiView_shows_the_active_view_and_BulletedList_raises_clicks()
+    {
+        var physical = WritePage("Views.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Views.aspx.cs" Inherits="MyApp.ViewsPage" %>
+            <form id="form1" runat="server">
+              <asp:MultiView ID="MV" runat="server" ActiveViewIndex="0">
+                <asp:View ID="V1" runat="server"><asp:Label ID="L1" runat="server" Text="view-one" /></asp:View>
+                <asp:View ID="V2" runat="server"><asp:Label ID="L2" runat="server" Text="view-two" /></asp:View>
+              </asp:MultiView>
+              <asp:Button ID="Next" runat="server" Text="next" OnClick="Next_Click" />
+              <asp:BulletedList ID="BL" runat="server" DisplayMode="LinkButton" OnClick="BL_Click">
+                <asp:ListItem Text="One" Value="1" />
+                <asp:ListItem Text="Two" Value="2" />
+              </asp:BulletedList>
+              <asp:Label ID="Info" runat="server" />
+            </form>
+            """,
+            """
+            using System.Web.UI;
+            using System.Web.UI.WebControls;
+
+            namespace MyApp
+            {
+                public partial class ViewsPage : Page
+                {
+                    protected void Next_Click(object sender, System.EventArgs e)
+                    {
+                        MV.ActiveViewIndex = 1;
+                    }
+
+                    protected void BL_Click(object source, BulletedListEventArgs e)
+                    {
+                        Info.Text = "picked:" + e.Item.Text;
+                    }
+                }
+            }
+            """);
+
+        // 1. Only the active view renders.
+        var (html1, _, _) = Execute(physical);
+        Assert.Contains("view-one", html1);
+        Assert.DoesNotContain("view-two", html1);
+
+        // 2. Switch views through a post-back.
+        var (html2, _, _) = Execute(physical,
+            BuildPostBack(html1, ExtractPostBackTarget(html1)), "POST");
+        Assert.Contains("view-two", html2);
+        Assert.DoesNotContain("view-one", html2);
+
+        // 3. BulletedList item click carries the index.
+        var pick = Regex.Match(Unescape(html2),
+            @"__doPostBack\('([^']*)','1'\)").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(pick));
+        var pickForm = BuildPostBack(html2, pick);
+        pickForm["__EVENTARGUMENT"] = "1";
+        var (html3, _, _) = Execute(physical, pickForm, "POST");
+        Assert.Contains("picked:Two", html3);
+    }
+
+    [Fact]
+    public void SiteMapPath_renders_breadcrumbs()
+    {
+        File.WriteAllText(Path.Combine(_siteRoot, "Web.sitemap"),
+            """
+            <?xml version="1.0" encoding="utf-8" ?>
+            <siteMap>
+              <siteMapNode url="~/Default.aspx" title="Home">
+                <siteMapNode url="~/Section.aspx" title="Section">
+                  <siteMapNode url="~/Leaf.aspx" title="Leaf" />
+                </siteMapNode>
+              </siteMapNode>
+            </siteMap>
+            """);
+
+        var physical = WritePage("Leaf.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Leaf.aspx.cs" Inherits="MyApp.LeafPage" %>
+            <form id="form1" runat="server">
+              <asp:SiteMapPath ID="Crumbs" runat="server" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class LeafPage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        Assert.Contains("Home", html);
+        Assert.Contains("Section", html);
+        Assert.Contains("Leaf", html);
+        Assert.Contains("href=\"/Section.aspx\"", html); // ancestors are links
+        Assert.Contains("wf-current", html);             // current node is not
+    }
+
+    [Fact]
+    public void XmlDataSource_binds_hierarchy_with_attribute_fields()
+    {
+        var xmlPath = Path.Combine(_siteRoot, "menu.xml");
+        File.WriteAllText(xmlPath,
+            """
+            <nodes>
+              <node label="Alpha" url="/a.aspx">
+                <node label="Nested" url="/n.aspx" />
+              </node>
+              <node label="Beta" url="/b.aspx" />
+            </nodes>
+            """);
+
+        var physical = WritePage("Xml.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Xml.aspx.cs" Inherits="MyApp.XmlPage" %>
+            <form id="form1" runat="server">
+              <asp:XmlDataSource ID="Src" runat="server" DataFile="~/menu.xml" />
+              <asp:TreeView ID="Tree" runat="server" DataSourceID="Src"
+                  DataTextField="@label" DataNavigateUrlField="@url" DataValueField="@label" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class XmlPage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        var (html, _, _) = Execute(physical);
+
+        Assert.Contains(">Alpha<", html);
+        Assert.Contains(">Nested<", html);
+        Assert.Contains(">Beta<", html);
+        Assert.Contains("href=\"/a.aspx\"", html);
+        Assert.Contains("href=\"/n.aspx\"", html);
+    }
+
+    [Fact]
+    public void Roles_manage_user_role_membership()
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), "wf_roles_" + Guid.NewGuid().ToString("N") + ".json");
+        System.Web.Security.Roles.StoreFilePath = storePath;
+        try
+        {
+            System.Web.Security.Roles.AddUserToRole("alice", "admin");
+            System.Web.Security.Roles.AddUserToRole("alice", "editor");
+            System.Web.Security.Roles.AddUserToRole("bob", "editor");
+
+            Assert.True(System.Web.Security.Roles.IsUserInRole("alice", "admin"));
+            Assert.False(System.Web.Security.Roles.IsUserInRole("bob", "admin"));
+            Assert.Equal(2, System.Web.Security.Roles.GetRolesForUser("alice").Length);
+            Assert.True(System.Web.Security.Roles.RoleExists("editor"));
+
+            System.Web.Security.Roles.RemoveUserFromRole("alice", "editor");
+            Assert.False(System.Web.Security.Roles.IsUserInRole("alice", "editor"));
+
+            Assert.True(System.Web.Security.Roles.DeleteRole("admin"));
+            Assert.False(System.Web.Security.Roles.RoleExists("admin"));
+        }
+        finally
+        {
+            System.Web.Security.Roles.StoreFilePath = null;
+            try { File.Delete(storePath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Output_cache_varys_by_header()
+    {
+        File.WriteAllText(Path.Combine(_siteRoot, "Var.aspx"),
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Var.aspx.cs" Inherits="MyApp.VarPage" %>
+            <%@ OutputCache Duration="60" VaryByParam="none" VaryByHeader="X-Variant" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="Info" runat="server" Text="body" />
+            </form>
+            """);
+        File.WriteAllText(Path.Combine(_siteRoot, "Var.aspx.cs"),
+            """
+            namespace MyApp
+            {
+                public partial class VarPage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        async Task<(string Html, string Cache)> GetWithHeader(string value)
+        {
+            PageCompiler.Configure(_siteRoot);
+            var core = new DefaultHttpContext();
+            core.Request.Method = "GET";
+            core.Request.Path = "/Var.aspx";
+            core.Request.Headers["X-Variant"] = value;
+            core.Response.Body = new MemoryStream();
+            await WebForms.Hosting.PageExecutor.ExecuteAsync(core, _siteRoot, "/Var.aspx");
+            core.Response.Body.Position = 0;
+            return (await new StreamReader(core.Response.Body).ReadToEndAsync(),
+                core.Response.Headers["X-WebForms-Cache"].ToString());
+        }
+
+        // Each header value gets its own cache entry.
+        var (a1, a1Cache) = await GetWithHeader("one");
+        var (a2, a2Cache) = await GetWithHeader("one");
+        var (b1, b1Cache) = await GetWithHeader("two");
+
+        Assert.NotEqual("hit", a1Cache);
+        Assert.Equal("hit", a2Cache);
+        Assert.NotEqual("hit", b1Cache);
+        Assert.Contains("body", b1);
+    }
+
+    [Fact]
+    public void PrecompileAll_compiles_the_site_pages()
+    {
+        WritePage("Pre1.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Pre1.aspx.cs" Inherits="MyApp.PrePage" %>
+            <form id="form1" runat="server"><asp:Label ID="L" runat="server" Text="ok" /></form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class PrePage : System.Web.UI.Page
+                {
+                }
+            }
+            """);
+
+        // Synchronous batch compilation: the page compiles without errors and
+        // renders afterwards.
+        var compiled = PageCompiler.PrecompileAll(_siteRoot);
+        Assert.True(compiled >= 1);
+
+        var (html, _, _) = Execute(Path.Combine(_siteRoot, "Pre1.aspx"));
+        Assert.Contains("ok", html);
+    }
+
+    [Fact]
+    public async Task Pages_execute_safely_in_parallel()
+    {
+        var physical = WritePage("Par.aspx",
+            """
+            <%@ Page Language="C#" AutoEventWireup="true" Codebehind="Par.aspx.cs" Inherits="MyApp.ParPage" %>
+            <form id="form1" runat="server">
+              <asp:Label ID="L" runat="server" Text="par-ok" />
+              <asp:Button ID="B" runat="server" Text="go" OnClick="B_Click" />
+            </form>
+            """,
+            """
+            namespace MyApp
+            {
+                public partial class ParPage : System.Web.UI.Page
+                {
+                    protected void B_Click(object sender, System.EventArgs e)
+                    {
+                        L.Text = "clicked";
+                    }
+                }
+            }
+            """);
+
+        var tasks = Enumerable.Range(0, 20).Select(_ => Task.Run(() =>
+        {
+            var (html, _, _) = Execute(physical);
+            Assert.Contains("par-ok", html);
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+    }
+
     private string WritePage(string name, string markup, string codebehind)
     {
         var physical = Path.Combine(_siteRoot, name);

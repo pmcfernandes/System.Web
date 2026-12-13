@@ -23,6 +23,12 @@ internal sealed class OutputCacheSettings
     public int Duration { get; set; }
     public string VaryByParam { get; set; } = "none";
 
+    /// <summary>Semicolon-separated request headers that vary the cache.</summary>
+    public string VaryByHeader { get; set; }
+
+    /// <summary>Semicolon-separated control IDs whose values vary the cache.</summary>
+    public string VaryByControl { get; set; }
+
     /// <summary>File that invalidates the cached output when it changes.</summary>
     public string Dependency { get; set; }
 }
@@ -303,6 +309,8 @@ internal static class PageCompiler
             {
                 Duration = duration,
                 VaryByParam = outputCacheDirective["VaryByParam"] ?? "none",
+                VaryByHeader = outputCacheDirective["VaryByHeader"],
+                VaryByControl = outputCacheDirective["VaryByControl"],
                 Dependency = outputCacheDirective["Dependency"],
             };
         }
@@ -319,6 +327,47 @@ internal static class PageCompiler
 
     private static string NormalizeVirtualPath(string virtualPath) =>
         virtualPath.StartsWith("~/", StringComparison.Ordinal) ? virtualPath[1..] : virtualPath;
+
+    /// <summary>Builds the Roslyn reference set ahead of the first request.</summary>
+    public static void WarmUp()
+    {
+        lock (Sync)
+        {
+            try { GetReferences(); }
+            catch { /* reported on first real compilation */ }
+        }
+    }
+
+    /// <summary>
+    /// Precompiles every page in the site (classic batch compilation), so the
+    /// first requests do not pay the compilation cost. Returns the number of
+    /// pages compiled.
+    /// </summary>
+    public static int PrecompileAll(string siteRoot)
+    {
+        var compiled = 0;
+        foreach (var file in Directory.GetFiles(siteRoot, "*.aspx", SearchOption.AllDirectories))
+        {
+            var separator = Path.DirectorySeparatorChar;
+            if (file.Contains($"{separator}bin{separator}") ||
+                file.Contains($"{separator}obj{separator}"))
+                continue;
+
+            var virtualPath = "/" + Path.GetRelativePath(siteRoot, file)
+                .Replace(Path.DirectorySeparatorChar, '/');
+            try
+            {
+                GetPage(virtualPath, file);
+                compiled++;
+            }
+            catch (Exception ex)
+            {
+                WebFormsErrorLog.Log(ex, virtualPath);
+            }
+        }
+
+        return compiled;
+    }
 
     // ------------------------------------------------------------------
     // Global.asax

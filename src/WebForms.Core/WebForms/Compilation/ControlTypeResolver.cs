@@ -238,7 +238,7 @@ internal static class ControlTypeResolver
         var type = parent?.RuntimeType;
         if (type == null) return null;
 
-        foreach (var candidate in new[] { "Items", "Columns" })
+        foreach (var candidate in new[] { "Items", "Columns", "Nodes" })
         {
             var property = type.GetProperty(candidate,
                 BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);

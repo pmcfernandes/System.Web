@@ -482,6 +482,10 @@ public static class DataBinder
     {
         if (container == null) return null;
 
+        // XML attribute access ("@id") on XmlNodeView rows.
+        if (container is WebControls.XmlNodeView node && propertyName.StartsWith("@", StringComparison.Ordinal))
+            return node.Attributes.TryGetValue(propertyName[1..], out var attribute) ? attribute : null;
+
         // Dictionary access
         if (container is IDictionary<string, object> generic && generic.TryGetValue(propertyName, out var genericValue))
             return genericValue;

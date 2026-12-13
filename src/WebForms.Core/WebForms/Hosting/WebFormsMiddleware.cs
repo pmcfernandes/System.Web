@@ -14,11 +14,27 @@ internal static class PageExecutor
 {
     private sealed record OutputCacheEntry(string Html, string ContentType);
 
+    private static System.Web.UI.Page CreatePage(CompiledPage compiled, System.Web.HttpContext webContext)
+    {
+        var page = (System.Web.UI.Page)Activator.CreateInstance(compiled.PageType);
+        page.MasterChain = compiled.MasterTypes;
+        page.AttachContext(webContext);
+        return page;
+    }
+
     private static string BuildOutputCacheKey(string virtualPath, OutputCacheSettings settings,
         Microsoft.AspNetCore.Http.HttpRequest request)
     {
         var vary = (settings.VaryByParam ?? "none").Trim();
         var key = new StringBuilder("__wf_output:").Append(virtualPath);
+
+        if (!string.IsNullOrEmpty(settings.VaryByHeader))
+        {
+            foreach (var header in settings.VaryByHeader.Split(';',
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                key.Append("|h:").Append(header).Append('=').Append(request.Headers[header].ToString());
+        }
+
         if (string.Equals(vary, "none", StringComparison.OrdinalIgnoreCase)) return key.ToString();
 
         var form = request.HasFormContentType ? request.Form : default;
@@ -54,23 +70,6 @@ internal static class PageExecutor
 
             var compiled = PageCompiler.GetPage(virtualPath, physicalPath);
 
-            // <%@ OutputCache %>: serve the cached rendering when possible.
-            var cacheSettings = compiled.OutputCache;
-            var cacheKey = cacheSettings != null && HttpMethods.IsGet(coreContext.Request.Method)
-                ? BuildOutputCacheKey(virtualPath, cacheSettings, coreContext.Request)
-                : null;
-
-            if (cacheKey != null &&
-                System.Web.UI.Cache.Instance[cacheKey] is OutputCacheEntry cached)
-            {
-                coreContext.Response.StatusCode = 200;
-                coreContext.Response.ContentType = cached.ContentType;
-                coreContext.Response.Headers["X-WebForms-Cache"] = "hit";
-                await coreContext.Response.WriteAsync(
-                    System.Web.UI.SubstitutionResolver.Resolve(cached.Html, compiled.PageType));
-                return;
-            }
-
             var form = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
             if (coreContext.Request.HasFormContentType)
             {
@@ -83,6 +82,32 @@ internal static class PageExecutor
                 Request = { PhysicalPath = physicalPath },
             };
 
+            // <%@ OutputCache %>: serve the cached rendering when possible.
+            var cacheSettings = compiled.OutputCache;
+            var cacheKey = cacheSettings != null && HttpMethods.IsGet(coreContext.Request.Method)
+                ? BuildOutputCacheKey(virtualPath, cacheSettings, coreContext.Request)
+                : null;
+
+            System.Web.UI.Page page = null;
+            if (cacheKey != null && !string.IsNullOrEmpty(cacheSettings.VaryByControl))
+            {
+                // VaryByControl needs the control tree to compute the key.
+                page = CreatePage(compiled, webContext);
+                page.ConstructFramework();
+                cacheKey += "|" + page.ComputeVaryByControlSuffix(cacheSettings.VaryByControl);
+            }
+
+            if (cacheKey != null &&
+                System.Web.UI.Cache.Instance[cacheKey] is OutputCacheEntry cached)
+            {
+                coreContext.Response.StatusCode = 200;
+                coreContext.Response.ContentType = cached.ContentType;
+                coreContext.Response.Headers["X-WebForms-Cache"] = "hit";
+                await coreContext.Response.WriteAsync(
+                    System.Web.UI.SubstitutionResolver.Resolve(cached.Html, compiled.PageType));
+                return;
+            }
+
             // Global.asax: Session_Start for the first request of a session.
             var application = System.Web.HttpApplication.Instance;
             if (application != null && webContext.Session["__wfSessionStarted"] == null)
@@ -94,8 +119,7 @@ internal static class PageExecutor
             if (webContext.Session.IsAvailable)
                 System.Web.SessionStateTracker.Touch(webContext.Session.SessionID);
 
-            var page = (System.Web.UI.Page)Activator.CreateInstance(compiled.PageType);
-            page.MasterChain = compiled.MasterTypes;
+            page ??= CreatePage(compiled, webContext);
             page.ProcessRequest(webContext);
 
             // Cache the raw output so Substitution markers resolve per request.
@@ -275,6 +299,10 @@ public static class WebFormsAppExtensions
         // Global.asax: application events (Application_Start, ...).
         System.Web.HttpApplication.Instance = PageCompiler.GetApplication(siteRoot);
         System.Web.HttpApplication.Instance?.RaiseApplicationStart();
+
+        // Warm the compilation pipeline and precompile pages in the background.
+        PageCompiler.WarmUp();
+        System.Threading.Tasks.Task.Run(() => PageCompiler.PrecompileAll(siteRoot));
 
         var lifetime = app.ApplicationServices.GetService<IHostApplicationLifetime>();
         lifetime?.ApplicationStopping.Register(() => System.Web.HttpApplication.Instance?.RaiseApplicationEnd());

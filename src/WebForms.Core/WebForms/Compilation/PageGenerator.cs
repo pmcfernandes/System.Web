@@ -367,15 +367,30 @@ internal sealed class PageGenerator
         sb.AppendLine($"        var {variable} = {resolved.CtorExpression};");
 
         var propertyElements = new List<ElementNode>();
+        var nestedItems = new List<ElementNode>();
         foreach (var child in element.Children)
         {
             if (child is ElementNode childElement &&
                 ControlTypeResolver.IsPropertyElement(childElement, resolved, out _))
                 propertyElements.Add(childElement);
+            else if (child is ElementNode nested && nested.RunAtServer)
+                nestedItems.Add(nested);
         }
 
         foreach (var propertyElement in propertyElements)
             EmitPropertyElement(propertyElement, resolved, variable, sb);
+
+        // Nested collection items (e.g. child TreeNodes inside a TreeNode).
+        if (nestedItems.Count > 0)
+        {
+            var nestedCollection = ControlTypeResolver.GetDefaultCollectionProperty(resolved);
+            if (nestedCollection == null)
+                throw new HttpException(
+                    $"'{nestedItems[0].Name}' cannot be nested inside '{element.Name}' (page '{_options.VirtualPath}').");
+
+            foreach (var nested in nestedItems)
+                EmitCollectionItem(nested, variable, nestedCollection, sb);
+        }
 
         EmitAttributes(element, variable, resolved, sb);
 

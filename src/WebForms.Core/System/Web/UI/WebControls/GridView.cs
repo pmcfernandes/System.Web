@@ -501,25 +501,15 @@ public class GridView : WebControl, INamingContainer, IDataSourceConsumer
 
     private List<object> MaterializeData()
     {
-        var rows = new List<object>();
-        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
-        {
-            _dataSourceControl = EnsureDataSource();
-            DataSource = _dataSourceControl?.Select();
-        }
-        if (DataSource == null) return _materialized ?? rows;
-        if (DataSource is IEnumerable source && DataSource is not string)
-            foreach (var row in source) rows.Add(row);
-        return _materialized = rows;
+        var rows = DataBindingHelper.Materialize(DataSource, DataSourceID, Page,
+            ref _dataSourceControl, ref _materialized, out var resolved);
+        DataSource = resolved;
+        return rows;
     }
 
     /// <summary>Resolves the DataSourceControl (post-backs restore rows from view state).</summary>
-    private DataSourceControl EnsureDataSource()
-    {
-        if (_dataSourceControl == null && !string.IsNullOrEmpty(DataSourceID))
-            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
-        return _dataSourceControl;
-    }
+    private DataSourceControl EnsureDataSource() =>
+        _dataSourceControl = DataBindingHelper.EnsureSource(DataSourceID, Page, _dataSourceControl);
 
     private void RebuildRows(List<object> rows)
     {

@@ -86,16 +86,10 @@ public class Repeater : Control, INamingContainer, IDataSourceConsumer
 
     private List<object> MaterializeData()
     {
-        var rows = new List<object>();
-        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
-        {
-            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
-            DataSource = _dataSourceControl?.Select();
-        }
-        if (DataSource == null) return _materialized ?? rows;
-        if (DataSource is IEnumerable source && DataSource is not string)
-            foreach (var row in source) rows.Add(row);
-        return _materialized = rows;
+        var rows = DataBindingHelper.Materialize(DataSource, DataSourceID, Page,
+            ref _dataSourceControl, ref _materialized, out var resolved);
+        DataSource = resolved;
+        return rows;
     }
 
     private void RebuildItems(List<object> rows)
@@ -310,16 +304,10 @@ public class DataList : WebControl, INamingContainer, IDataSourceConsumer
 
     private List<object> MaterializeData()
     {
-        var rows = new List<object>();
-        if (DataSource == null && !string.IsNullOrEmpty(DataSourceID))
-        {
-            _dataSourceControl = Page?.FindControl(DataSourceID) as DataSourceControl;
-            DataSource = _dataSourceControl?.Select();
-        }
-        if (DataSource == null) return _materialized ?? rows;
-        if (DataSource is IEnumerable source && DataSource is not string)
-            foreach (var row in source) rows.Add(row);
-        return _materialized = rows;
+        var rows = DataBindingHelper.Materialize(DataSource, DataSourceID, Page,
+            ref _dataSourceControl, ref _materialized, out var resolved);
+        DataSource = resolved;
+        return rows;
     }
 
     private void RebuildItems(List<object> rows)

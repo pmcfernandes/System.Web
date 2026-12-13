@@ -40,9 +40,11 @@ CustomErrors / Pages / MachineKey / SessionState` and the
   `Panel`, `HyperLink`, `Image`, `Literal`, `Localize`.
 - **Data**: `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`,
   `CommandField`, `ButtonField`, `CheckBoxField`, `HyperLinkField`), `FormView`,
-  `DetailsView`, `Wizard`/`WizardStep`, `Menu`, `DataKey`.
+  `DetailsView`, `Wizard`/`WizardStep`, `Menu`, `TreeView`/`TreeNode`,
+  `MultiView`/`View`, `BulletedList`, `SiteMapPath`, `DataKey`.
 - **Data sources**: `DataSourceControl`, `ObjectDataSource`, `SqlDataSource`,
-  `SiteMapDataSource`, `Parameter`, `ControlParameter`, `SessionParameter`.
+  `XmlDataSource`/`XmlNodeView`, `SiteMapDataSource`, `Parameter`,
+  `ControlParameter`, `SessionParameter`.
 - **Validation**: `BaseValidator`, `RequiredFieldValidator`, `CompareValidator`,
   `RangeValidator`, `RegularExpressionValidator`, `CustomValidator`,
   `ValidationSummary`.
@@ -60,7 +62,7 @@ CustomErrors / Pages / MachineKey / SessionState` and the
 ## System.Web.Security
 
 `FormsAuthentication` (HMAC-signed cookies), `Membership` (file-backed users),
-`MembershipUser`.
+`MembershipUser`, `Roles` (file-backed role assignments).
 
 ## System.Web.Caching
 
@@ -69,9 +71,10 @@ CustomErrors / Pages / MachineKey / SessionState` and the
 ## Hosting (WebForms.Hosting)
 
 - `app.UseWebForms()` — maps `*.aspx` and `Default.aspx`, compiles pages on
-  demand (Roslyn), honours `web.config`.
-- Output cache via `<%@ OutputCache Duration VaryByParam Dependency %>`,
-  partial responses via `__ASYNCPOST`, `customErrors` rendering.
+  demand (Roslyn) and precompiles the site in the background at startup.
+- Output cache via `<%@ OutputCache Duration VaryByParam VaryByHeader
+  VaryByControl Dependency %>`, partial responses via `__ASYNCPOST`,
+  `customErrors` rendering.
 
 ## Page directives
 

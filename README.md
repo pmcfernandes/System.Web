@@ -41,9 +41,10 @@ namespace WebFormsSite
 |---|---|
 | `src/WebForms.Core` | The framework (`System.Web.*` namespaces, compiler, hosting) |
 | `samples/WebFormsSite` | Sample site (master page, data binding, validation) |
-| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (51 tests) |
+| `tests/WebForms.Core.Tests` | Unit and end-to-end tests (59 tests) |
 | `tests/smoke-test.ps1` | HTTP smoke test against the running sample site |
 | `tests/load-test.ps1` | Simple load test (cold/warm latency + throughput) |
+| `tests/coverage.ps1` | Test run with code coverage (coverlet) + summary |
 | `docs/` | [Custom controls](docs/custom-controls.md), [Migration from ASP.NET 4.0](docs/migration-aspnet4.md), [API reference](docs/api-reference.md) |
 
 ## Running
@@ -56,9 +57,10 @@ dotnet run --project samples/WebFormsSite
 Tests:
 
 ```bash
-dotnet test tests/WebForms.Core.Tests          # 51 unit + end-to-end tests
+dotnet test tests/WebForms.Core.Tests          # 59 unit + end-to-end tests
 pwsh tests/smoke-test.ps1                      # HTTP smoke test (site must be running)
 pwsh tests/load-test.ps1                       # load test (site must be running)
+pwsh tests/coverage.ps1                        # tests + code coverage summary
 ```
 
 ## Using it in an application
@@ -131,7 +133,7 @@ Construct (builds the control tree)
 | Data controls | `Repeater`, `DataList`, `GridView` (+ `BoundField`, `TemplateField`, `CheckBoxField`, `ButtonField`, `HyperLinkField`, `CommandField`), `FormView`, `DetailsView`, `Wizard`, `Menu` |
 | Data sources | `ObjectDataSource`, `SqlDataSource` (any ADO.NET provider), `SiteMapDataSource` + `DataSourceID` declarative binding |
 | Validation | `RequiredFieldValidator`, `CompareValidator`, `RangeValidator`, `RegularExpressionValidator`, `CustomValidator`, `ValidationSummary` (BulletList/List/SingleParagraph) |
-| Navigation & auth | `Menu` (Web.sitemap), `Login`, `LoginName`, `LoginStatus`, `FormsAuthentication` |
+| Navigation & auth | `Menu`, `TreeView`, `MultiView`, `BulletedList`, `SiteMapPath` (Web.sitemap), `Login`, `LoginName`, `LoginStatus`, `CreateUserWizard`, `FormsAuthentication`, `Roles` |
 | Caching | `Substitution`, `CacheDependency` |
 | `System.Web.UI.HtmlControls` | `HtmlForm`, `HtmlGenericControl`, `HtmlAnchor`, `HtmlImage`, `HtmlInputText`, `HtmlInputPassword`, `HtmlInputHidden`, `HtmlInputSubmit`, `HtmlInputButton`, `HtmlInputReset`, `HtmlInputCheckBox`, `HtmlTitle` |
 
@@ -321,12 +323,18 @@ and in the client-side `Page_ClientValidate(group)`.
   `OnAuthenticate` handler is attached.
 - **UpdatePanel triggers**: `AsyncPostBackTrigger`/`PostBackTrigger` and
   `UpdateProgress` progress templates.
+- **More navigation**: `TreeView`/`TreeNode` (expand/collapse + selection),
+  `MultiView`/`View`, `BulletedList`, `SiteMapPath` breadcrumbs,
+  `XmlDataSource` (XML files with `@attribute` binding).
+- **Roles**: file-backed `Roles` store (`IsUserInRole`, `AddUserToRole`, ...).
+- **Output cache**: `VaryByHeader` and `VaryByControl` variations.
 - **Custom controls**: `CompositeControl` with `CreateChildControls`;
   `Label.AssociatedControlID`, `HtmlInputControl.AutoPostBack`,
   `Request.Browser`.
 - **Production**: `WebFormsErrorLog` (JSON-lines error log +
   `ErrorLogged` hook), session tracking with `Session_End` and
-  `<sessionState timeout="..." />`.
+  `<sessionState timeout="..." />`, background page pre-compilation at startup
+  (`PageCompiler.PrecompileAll`).
 
 ### View state and post-back
 

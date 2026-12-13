@@ -236,8 +236,7 @@ public class Page : TemplateControl
 
     internal void ProcessRequest(HttpContext context)
     {
-        _context = context;
-        HttpContext.Current = context;
+        AttachContext(context);
 
         if (!string.IsNullOrEmpty(Culture))
             Globalization.CultureInfo.CurrentCulture = Globalization.CultureInfo.GetCultureInfo(Culture);
@@ -373,10 +372,37 @@ public class Page : TemplateControl
     /// <summary>Builds the control tree and attaches the master page chain.</summary>
     internal void ConstructFramework()
     {
+        if (_constructed) return;
+        _constructed = true;
+
         Construct();
 
         if (MasterPageFile != null)
             AttachMaster(MasterChain, 0);
+    }
+
+    private bool _constructed;
+
+    /// <summary>Attaches the request context before lifecycle execution.</summary>
+    internal void AttachContext(HttpContext context)
+    {
+        _context = context;
+        HttpContext.Current = context;
+    }
+
+    /// <summary>Values of the named controls (OutputCache VaryByControl).</summary>
+    internal string ComputeVaryByControlSuffix(string varyByControl)
+    {
+        var values = new List<string>();
+        foreach (var id in varyByControl.Split(';',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var control = FindControl(id);
+            values.Add(id + "=" + (control == null
+                ? ""
+                : WebControls.ControlValueReader.Read(control)));
+        }
+        return string.Join("&", values);
     }
 
     // ------------------------------------------------------------------
